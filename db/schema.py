@@ -159,6 +159,42 @@ def init_db():
             moved_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- ── 外部集成密钥（K1：key_id + secret 一对，HMAC 请求签名）──
+        -- ⚠ secret 必须是可还原明文：HMAC 是对称的，服务端要能重算签名才能验签。
+        --   任何读接口都不回显 secret（列表只给掩码），与 channels.config 明文入库的现状一致。
+        CREATE TABLE IF NOT EXISTS api_keys (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            key_id        TEXT    NOT NULL UNIQUE,
+            name          TEXT    NOT NULL,
+            secret        TEXT    NOT NULL,
+            scopes        TEXT    NOT NULL DEFAULT '',   -- 逗号分隔的细粒度 scope
+            enabled       INTEGER DEFAULT 1,
+            created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_used_at  TIMESTAMP,
+            expires_at    TIMESTAMP                      -- NULL = 永不过期（UTC）
+        );
+
+        -- ── WebUI 账号（多用户 + 角色）──
+        -- pw_hash 为空串 = 该账号还没设密码（用于「首次自助设置」判定）
+        CREATE TABLE IF NOT EXISTS users (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            username      TEXT    NOT NULL UNIQUE,
+            pw_hash       TEXT    NOT NULL DEFAULT '',
+            role          TEXT    NOT NULL DEFAULT 'viewer',  -- admin | operator | viewer
+            enabled       INTEGER DEFAULT 1,
+            created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_login_at TIMESTAMP
+        );
+
+        -- 签名防重放：nonce 在窗口期内只能用一次（多进程共用，故落库不落内存）
+        CREATE TABLE IF NOT EXISTS api_nonces (
+            key_id   TEXT    NOT NULL,
+            nonce    TEXT    NOT NULL,
+            seen_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (key_id, nonce)
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_nonces_seen ON api_nonces(seen_at);
+
         -- 内置 Emby 解析器
         INSERT OR IGNORE INTO parsers (id, name, filename, description)
         VALUES (1, 'Emby Webhook', 'emby.py', '解析 Emby/Jellyfin Webhook 数据');

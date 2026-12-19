@@ -50,11 +50,23 @@ pre { background: #1e293b; color: #e2e8f0; padding: 12px; border-radius: 6px; fo
         </ul>
       </div>
       {% if auth_enabled %}
+      {% if current_user %}
+      <span class="navbar-text text-light small me-2">
+        <i class="bi bi-person-circle"></i> {{ current_user.username or _("nav.user_nosetup") }}
+        <span class="badge bg-secondary">{{ _("role." + (current_user.role or "viewer")) }}</span>
+      </span>
+      {% endif %}
       <a href="/logout" class="btn btn-outline-light btn-sm"><i class="bi bi-box-arrow-right"></i> {{ _("nav.logout") }}</a>
       {% endif %}
     </div>
   </div>
 </nav>
+{% if web_mode == 'disabled' %}
+<div class="alert alert-danger rounded-0 mb-0 py-2 small"><i class="bi bi-unlock-fill"></i> {{ _("banner.backdoor_warn") }}</div>
+{% elif web_mode == 'setup' %}
+<div class="alert alert-warning rounded-0 mb-0 py-2 small"><i class="bi bi-shield-exclamation"></i> {{ _("banner.setup_warn") }}
+  <a href="/login" class="alert-link">{{ _("banner.setup_cta") }}</a></div>
+{% endif %}
 <div class="sidebar">
   <ul class="nav flex-column pt-3">
     <li class="nav-item"><a class="nav-link {{ 'active' if active_page == 'dashboard' }}" href="/"><i class="bi bi-speedometer2"></i>{{ _("nav.dashboard") }}</a></li>

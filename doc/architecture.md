@@ -191,6 +191,27 @@ v1.2.2 起应用同时监听两个端口，按用途分流：
 
 ---
 
+## 鉴权模型（v1.3.3 起）
+
+三类调用方，判定顺序固定（`api/__init__.py`）：
+
+| 调用方 | 凭据 | 权限判定 | 典型用途 |
+|--------|------|----------|----------|
+| 外部集成密钥 | `X-EGo-Key-Id` + HMAC-SHA256 签名 | scope 路由表（细粒度），未列出的端点一律 403 | 程序投递消息、查投递结果 |
+| WebUI 账号 | session（`role` / `username`） | 角色分级：`read` / `write` / `code` / `system` | 人工操作 |
+| 全局令牌（兼容） | `Authorization: Bearer <EGO_AUTH_TOKEN>` | 管理员级；沿用 1.3.2 的读写白名单 | 旧部署、脚本 |
+
+判定链：`_is_authenticated()`（是谁）→ `_query_only_guard()`（能不能做：scope 或角色）→ `_page_gate()`（人类页面：引导模式也必须先进登录页）。
+
+- 端点分级：`read`（GET）/ `write`（一般写操作）/ `code`（`/api/parsers`、`/api/channel_plugins`、`/api/restore`）/ `system`（`/api/settings`、`/api/backup`、`/api/keys`、`/api/users`，含敏感凭据）。
+- `viewer` 只 read；`operator` read+write；`code`/`system` 只有 `admin`。`/api/users/me*` 属 `self`，任何已登录角色可改自己口令（需旧口令）。
+- 口令存储：`users.pw_hash` = `pbkdf2_sha256$迭代$盐$哈希`，不存明文。
+- 引导模式（库里无任何口令）：API 保持 1.3.2 的开放姿态，页面必须先在登录页「先进去用」；设了口令后全站必须口令登录。
+- 后门：`EGO_AUTH_DISABLED=1` 视为 admin 直接放行，仅用于内网测试实例（页面常驻红色横幅 + 启动日志告警）。
+- 上传代码类端点**永不**纳入外部集成密钥的 scope（远程执行代码风险）。
+
+---
+
 ## 部署架构
 
 | 层级 | 命名 | 网络模式 | 管理页面 | 证书管理 | 推荐场景 |

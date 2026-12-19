@@ -35,18 +35,35 @@ HTTP POST → Data Source → Parser → Route Match → Template Render → Pus
 | **Parser** | Python script, extracts fields and defines variable names |
 | **Route** | Condition expression matches channel-template pairs |
 | **Template** | Simple / Jinja2 renders title and content |
-| **Channel** | WeChat Work, DingTalk, Feishu, Telegram, Bark, Email (SMTP) |
+| **Channel** | WeChat Work, DingTalk, Feishu, Telegram, Bark, Email (SMTP), ntfy, Pushover, ServerChan, PushDeer, Gotify, Discord, Slack, MQTT |
 
-## Authentication
+## Authentication & roles
 
-Set `EGO_AUTH_TOKEN` environment variable to enable access control:
+The WebUI supports multiple accounts with role tiers:
+
+| Role | Permissions |
+|------|-------------|
+| **admin** | Everything: upload parsers / channel plugins, backup & restore, system settings, integration keys, account management |
+| **operator** | Create/edit business objects (sources / channels / templates / queue); **cannot upload code**, cannot download the backup, change system settings or manage keys/accounts |
+| **viewer** | Read only |
+
+**Setup mode**: while no password exists the app stays usable, but every page visit first goes through the login page ("Continue for now", non-persistent session), and that page prompts you to set an admin password. **Once a password exists, account + password login is mandatory.** Entry points: the login page, or Settings → WebUI Accounts.
+
+Passwords are stored only as `pbkdf2-hmac-sha256` (100k iterations + random salt); never plaintext. 5 failed logins within 5 minutes lock the source IP. An admin cannot delete the account they are logged in with.
+
+The legacy global token still works:
 
 ```bash
 EGO_AUTH_TOKEN=your-secret-token python3 main.py
 ```
 
-- Web pages require login via token input page
+- The login page offers "or use the global access token" (admin level)
 - API calls require `Authorization: Bearer your-secret-token` header
+- Health check `/api/health` stays unauthenticated
+
+**Backdoor switch (internal testing only)**: `EGO_AUTH_DISABLED=1` skips WebUI authentication entirely; a red warning banner stays on every page and the startup log warns. Never set this on an instance reachable from outside.
+
+Optionally set `EGO_SECRET_KEY` for a persistent Flask session key.
 - Health check `/api/health` does not require authentication
 
 Optionally set `EGO_SECRET_KEY` to customize Flask session key.
@@ -254,6 +271,24 @@ variable > built-in default. Changes take effect immediately, no restart needed.
 | `GET /api/queue/stats` | Queue and dead-letter counts |
 | `GET /api/health` | Health check (SQLite / disk / config / queue) |
 
+### Integration API (issued keys + request signing)
+
+External programs use an issued **`key_id` + `secret` pair**; every request carries an HMAC-SHA256 signature (strict mode, bare secrets are rejected):
+
+| Capability | Scope | Endpoint |
+|------------|-------|----------|
+| Read component catalogue | `read:components` | `GET /api/config` |
+| Assemble a full forwarding flow | `source:create` | `POST /api/sources/full` |
+| Update / delete a source | `source:update` / `source:delete` | `PUT` / `DELETE /api/sources/<id>` |
+| Create / update templates | `template:create` / `template:update` | `POST` / `PUT /api/templates` |
+| Verify delivery | `read:delivery` | `GET /api/delivery/<trace_id>` |
+
+Issue keys under **Settings → Integration API Keys** (the secret is shown once; rotate / revoke / disable anytime).
+Signature scheme, clock window, nonce replay protection, curl and a dependency-free Python client live in the in-app doc **`/docs/api`**.
+In error responses `error` is human-facing (localized to the UI language); branch on `status` + `error_code`
+(`unauthorized` / `endpoint_not_exposed` / `missing_scope` + `required_scope`).
+Parser / channel-plugin uploads, channel credentials, backup & restore and system settings are **never exposed to integration keys**, and an integration key cannot obtain a WebUI session.
+
 ### Graceful Stop
 On `SIGTERM` EGo stops accepting new messages first, then waits for in-flight tasks
 (up to 30 seconds); anything unfinished is moved to the dead-letter queue — a container
@@ -273,7 +308,15 @@ Built-in Chinese and English bilingual support, switch languages anytime via lan
 | Feishu | Webhook | `feishu` |
 | Telegram | Bot API | `telegram_bot` |
 | Bark | API | `bark` |
-| Email (SMTP) | SMTP | `smtp_email` |
+| Email (SMTP) | SMTP (provider presets / BCC / per-recipient delivery) | `smtp_email` |
+| ntfy | HTTP publish (self-hostable) | `ntfy` |
+| Pushover | REST API | `pushover` |
+| ServerChan | SendKey API | `serverchan` |
+| PushDeer | PushKey API (self-hostable) | `pushdeer` |
+| Gotify | REST API (self-hosted) | `gotify` |
+| Discord | Webhook | `discord` |
+| Slack | Incoming Webhook | `slack` |
+| MQTT | 3.1.1 publish (zero-dependency, QoS0/retain/TLS) | `mqtt` |
 
 ## Environment Variables
 
@@ -287,7 +330,8 @@ Built-in Chinese and English bilingual support, switch languages anytime via lan
 | `EGO_SSL_KEY` | `./certs/ego.key` | Private key file path (overrides `EGO_SSL_DIR`) |
 | `DB_PATH` | `ego.db` | Database path |
 | `LOG_LEVEL` | `INFO` | Log level |
-| `EGO_AUTH_TOKEN` | *(empty)* | Access control Token |
+| `EGO_AUTH_TOKEN` | *(empty)* | Global access token (admin level, legacy) |
+| `EGO_AUTH_DISABLED` | `0` | =1 skips WebUI auth entirely (backdoor, internal testing only; never on reachable instances) |
 | `EGO_SECRET_KEY` | *(auto)* | Flask session key |
 | `EGO_INGRESS_WORKERS` | `8` | Ingress worker threads per port source |
 | `EGO_INGRESS_MAX_QUEUE` | `200` | Ingress queue cap; beyond it returns 503 (backpressure) |
