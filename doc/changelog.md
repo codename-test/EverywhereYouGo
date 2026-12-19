@@ -4,7 +4,27 @@
 
 ---
 
-## 未发布（v1.3.3 开发中）
+## v1.3.3（2026-12-19）
+
+> 本版三件事：**通道扩充**（内置通道 7 → 15）、**API 完善**（外部集成密钥 + 投递核对）、**WebUI 鉴权**（账号 + 角色）。
+
+### 通道扩充：内置通道 7 → 15
+
+- 新增 8 个内置通道：`ntfy`、`pushover`、`serverchan`（Server酱）、`pushdeer`、`gotify`、`discord`、`slack`、`mqtt`。
+  全部零第三方依赖（MQTT 用标准库 socket 实现 3.1.1 报文，不引 paho）。
+- SMTP 通道增强：常见服务商预设（QQ / 163 / Gmail 等）、BCC、逐收件人发送，失败原因更可读。
+- 通道配置表单支持 `select` / `number` / `checkbox` 控件（`templates/channels_page.html`），枚举与布尔字段不再手填。
+- 备份脱敏补齐新通道密钥命名：`user_key` / `send_key` / `push_key`。
+
+### API 完善：外部集成密钥 + 投递状态核对
+
+- **外部集成密钥**（`api_keys.py` + `api/keys.py`）：一把密钥是 `key_id` + `secret` 一对；请求须带 `X-Key-Id`、时间戳与 **HMAC-SHA256 签名**，服务端严格验签（**不接受裸 secret**）。
+- **权限范围（scope）**：`read:components` / `read:health` / `read:delivery` / `source:create|update|delete` / `template:create|update`。未授予 → 403 + 机读 `error_code`（`missing_scope` / `required_scope` / `endpoint_not_exposed` / `unauthorized`）。
+- **防重放**：`api_nonces` 表 + 时间窗；`main.py` 的清理任务按 `api_keys.NONCE_TTL` 回收过期 nonce。
+- **投递核对**：新增 `GET /api/delivery/<trace_id>`（`db.get_message_delivery`），只读且脱敏 —— 不返回 `raw_body` / `msg_json`，不返回通道 config（token/webhook），逐通道结果只留 `ch_name/ch_type/channel_id/ok/error/deferred/defer_seconds`。
+- scope 文案跟随界面语言（`/api/key_scopes` 只返回当前语种的 `name/desc/short`），协议标识符只出现在悬停提示与文档里。
+- WebUI：「系统设置 → 集成密钥」卡片（生成 / 吊销 / 启停 / 最近使用）；文档站新增 `/docs/api`（中英，`doc/sdk/api.zh.md` / `api.en.md`）。
+- **边界**：解析器与通道插件上传类端点**永不**纳入外部 scope（等同远程执行代码），只留给 WebUI。
 
 ### WebUI 鉴权：多用户 + 角色分级
 
@@ -15,6 +35,14 @@
 - **拒绝语义**：角色不足返回 403 + `error_code:"insufficient_role"` + `action`(read/write/code/system) + `required_role`。
 - **后门开关**：`EGO_AUTH_DISABLED=1` 跳过 WebUI 鉴权（仅内网测试），页面常驻红色横幅 + 启动日志告警。
 - 登录失败保护沿用 per-IP 5 次 / 300s；`EGO_AUTH_TOKEN` 全局令牌保持管理员级兼容。
+
+### 测试与兼容
+
+- 全量 `pytest` **474 passed**（本版新增：`tests/test_native_channels.py` 33 例、`tests/test_api_keys.py` 21 例、`tests/test_web_auth.py` 17 例）。
+- 新通道 `EGO_MIN_VERSION = "1.3"` —— 仓库里它是 metadata，不做运行期门控。
+- 数据库无破坏性变更：新增 `api_keys`、`api_nonces`、`users` 三张表，旧库自动建表。
+- ⚠️ **已知代价**：`api_keys.secret` 明文入库是 HMAC 对称验签的必要代价（服务端要能重算签名）——
+  **数据库或备份 ZIP 泄露等同集成密钥泄露**。JSON 导出仍脱敏为 `***`。
 
 ---
 

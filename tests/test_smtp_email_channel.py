@@ -170,12 +170,12 @@ class TestBuildMessage:
     def test_headers_and_multipart(self):
         c = EmailChannel(_cfg(to_addrs="a@x.com", cc_addrs="c@x.com",
                               from_addr="from@x.com"))
-        msg, recipients = c._build_message("标题", "正文 **粗体**")
+        msg = c._build_message("标题", "正文 **粗体**")
         assert msg["Subject"] == "标题"
         assert "from@x.com" in msg["From"]
         assert msg["To"] == "a@x.com"
         assert msg["Cc"] == "c@x.com"
-        assert recipients == ["a@x.com", "c@x.com"]
+        assert c._all_recipients() == ["a@x.com", "c@x.com"]
         parts = list(msg.iter_parts())
         assert len(parts) == 2, "应有纯文本 + HTML 两个可选部分"
         assert parts[0].get_content_type() == "text/plain"
@@ -184,7 +184,7 @@ class TestBuildMessage:
 
     def test_from_defaults_to_username(self):
         c = EmailChannel(_cfg())
-        msg, _ = c._build_message("t", "b")
+        msg = c._build_message("t", "b")
         assert "me@example.com" in msg["From"]
 
 

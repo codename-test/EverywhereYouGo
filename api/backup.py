@@ -59,6 +59,8 @@ _SENSITIVE_KEYS = (
     "password", "auth_code", "token", "secret",
     "apikey", "api_key", "webhook", "device_key",
     "access_token", "appsecret", "client_secret",
+    # 原生推送通道的密钥命名（user_key / send_key / push_key / app_token…）
+    "user_key", "send_key", "push_key",
 )
 
 def _mask_config(config):

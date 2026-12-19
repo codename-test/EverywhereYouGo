@@ -1,4 +1,4 @@
-# EverywhereYouGo (EGo) v1.3.2
+# EverywhereYouGo (EGo) v1.3.3
 
 [中文](README.md) | English
 

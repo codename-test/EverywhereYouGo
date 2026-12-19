@@ -777,3 +777,153 @@ def get_mq_items(limit=50):
         (limit,)
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ══════════════════════════════════════════════════════════════
+# 外部集成密钥（api_keys）+ 签名防重放（api_nonces）
+# ══════════════════════════════════════════════════════════════
+
+def create_api_key(key_id, name, secret, scopes, expires_at=None):
+    """写入一把密钥，返回自增 id。"""
+    conn = _conn()
+    cur = conn.execute(
+        "INSERT INTO api_keys (key_id, name, secret, scopes, enabled, expires_at) "
+        "VALUES (?,?,?,?,1,?)",
+        (key_id, name, secret, scopes or "", expires_at),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_api_keys():
+    """密钥列表——**脱敏**：SQL 层就不选 secret。"""
+    conn = _conn()
+    rows = conn.execute(
+        "SELECT id, key_id, name, scopes, enabled, created_at, last_used_at, expires_at "
+        "FROM api_keys ORDER BY id"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_api_key_by_key_id(key_id):
+    """按 key_id 取全量（含 secret）——只给验签用，绝不进任何接口响应。"""
+    row = _conn().execute(
+        "SELECT * FROM api_keys WHERE key_id=?", (key_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_api_key(key_id):
+    """按主键取（脱敏）。"""
+    row = _conn().execute(
+        "SELECT id, key_id, name, scopes, enabled, created_at, last_used_at, expires_at "
+        "FROM api_keys WHERE id=?", (key_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_api_key(key_id, **patch):
+    allowed = {"name", "scopes", "enabled", "expires_at"}
+    fields = {k: v for k, v in patch.items() if k in allowed}
+    if not fields:
+        return
+    conn = _conn()
+    sets = ", ".join(f"{k}=?" for k in fields)
+    conn.execute(f"UPDATE api_keys SET {sets} WHERE id=?",
+                 tuple(fields.values()) + (key_id,))
+    conn.commit()
+
+
+def delete_api_key(key_id):
+    conn = _conn()
+    conn.execute("DELETE FROM api_keys WHERE id=?", (key_id,))
+    conn.execute("DELETE FROM api_nonces WHERE key_id IN "
+                 "(SELECT key_id FROM api_keys WHERE id=?)", (key_id,))
+    conn.commit()
+
+
+def touch_api_key(key_id):
+    """记录最后一次成功使用时间。"""
+    conn = _conn()
+    conn.execute("UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE key_id=?",
+                 (key_id,))
+    conn.commit()
+
+
+def claim_api_nonce(key_id, nonce):
+    """占位 nonce：首次 True，重复 False（即重放）。"""
+    conn = _conn()
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO api_nonces (key_id, nonce) VALUES (?,?)",
+        (key_id, nonce),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def prune_api_nonces(seconds=300):
+    """清理超过窗口的 nonce（挂在 cleanup_loop 上）。返回删除行数。"""
+    conn = _conn()
+    cur = conn.execute(
+        "DELETE FROM api_nonces WHERE seen_at < datetime('now', ?)",
+        ("-%d seconds" % int(seconds),),
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def get_message_delivery(trace_id):
+    """按 trace_id 取投递状态——**脱敏**：不含 raw_body / msg_json / 通道配置。
+
+    三块：message_log 的终态与逐通道结果、message_queue 里还在排的任务、
+    dead_letter_queue 里的死信。逐通道结果只保留白名单字段。
+    """
+    conn = _conn()
+    row = conn.execute(
+        "SELECT trace_id, source_id, source_name, status, channel_results, error, "
+        "       created_at, sent_at "
+        "FROM message_log WHERE trace_id=? ORDER BY id DESC LIMIT 1",
+        (trace_id,),
+    ).fetchone()
+    if not row:
+        return None
+
+    # sqlite3.Row 没有 .get()，先转 dict 再取值（否则异常会被下面 except 吞掉）
+    rec = dict(row)
+    out = rec
+    keep = ("ch_name", "ch_type", "channel_id", "ok", "error", "deferred", "defer_seconds")
+    results = []
+    try:
+        for item in json.loads(rec.get("channel_results") or "[]"):
+            if isinstance(item, dict):
+                results.append({k: item[k] for k in keep if k in item})
+    except Exception as e:
+        log.logger.warning("channel_results 解析失败 trace_id=%s: %s", trace_id, e)
+        results = []
+    out["channel_results"] = results
+
+    out["queue"] = [dict(r) for r in conn.execute(
+        "SELECT channel_id, template_id, status, retry_count, max_retries, "
+        "       next_retry_at, last_error FROM message_queue WHERE trace_id=? "
+        "ORDER BY id", (trace_id,)).fetchall()]
+    out["dead_letters"] = [dict(r) for r in conn.execute(
+        "SELECT channel_id, template_id, error, retry_count, moved_at "
+        "FROM dead_letter_queue WHERE trace_id=? ORDER BY id", (trace_id,)).fetchall()]
+    return out
+
+
+def get_api_key_by_id_with_secret(row_id):
+    """按主键取全量（含 secret）——只给轮换用，不进列表响应。"""
+    row = _conn().execute("SELECT * FROM api_keys WHERE id=?", (row_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_api_key_secret(row_id, secret):
+    conn = _conn()
+    conn.execute("UPDATE api_keys SET secret=? WHERE id=?", (secret, row_id))
+    conn.commit()
+
+
+def delete_api_nonces_for_key_id(key_id):
+    """轮换密钥后清掉旧 nonce（旧 secret 的 nonce 不再有意义）。"""
+    conn = _conn()
+    conn.execute("DELETE FROM api_nonces WHERE key_id=?", (key_id,))
+    conn.commit()

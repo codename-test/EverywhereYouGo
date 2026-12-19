@@ -18,6 +18,7 @@ import subprocess
 
 import log
 import db
+import api_keys
 
 # ── 导入引擎模块以注册事件处理器（顺序重要） ──
 import parser_engine    # 注册 message.received 处理器
@@ -31,7 +32,7 @@ import version_checker  # 版本检查
 import worker           # 异步发送 worker
 from web_ui import run_web_ui, has_ssl, ssl_enabled_by_env, app as web_app
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 AUTHOR = "codename-test"
 DESCRIPTION = "EverywhereYouGo (EGo) — 通用信息转发平台"
 
@@ -165,6 +166,10 @@ def init_ego():
                 db.cleanup_old_messages()
                 # 顺带清理过老的去重键（窗口远小于保留期）
                 db.dedup_purge()
+                # 签名防重放的 nonce 只需活过时间窗
+                n = db.prune_api_nonces(api_keys.NONCE_TTL)
+                if n:
+                    log.logger.debug("Pruned %d expired API nonces", n)
             except Exception as e:
                 log.logger.error(f"Cleanup error: {e}")
 

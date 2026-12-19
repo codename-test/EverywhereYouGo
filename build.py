@@ -13,7 +13,7 @@ import sys
 import subprocess
 import argparse
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 IMAGE_NAME = "codenametest/everywhereyougo"
 DOCKERFILE = "Dockerfile"
 
