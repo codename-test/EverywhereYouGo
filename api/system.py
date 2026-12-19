@@ -8,7 +8,7 @@ import shutil
 import db
 import version_checker
 from queue_backend import get_backend
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from api.validation import (
     ValidationError, optional_enum, optional_flag, optional_hhmm, optional_int,
     LOG_LEVELS,
@@ -57,6 +57,10 @@ def api_health():
     except Exception as e:
         checks["config"] = {"ok": False, "error": str(e)[:200]}
         all_ok = False
+
+    # 3.5 鉴权姿态：后门要能被外部监控发现，不该只在页面上提示
+    checks["auth"] = {"ok": True,
+                      "auth_disabled": bool(current_app.config.get("EGO_AUTH_DISABLED"))}
 
     # 4. 队列状态
     try:

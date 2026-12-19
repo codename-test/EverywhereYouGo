@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>EGo - {{ title }}</title>
 <link rel="icon" href="data:,">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -34,6 +35,37 @@ pre { background: #1e293b; color: #e2e8f0; padding: 12px; border-radius: 6px; fo
 .lang-switch { font-size: 0.85rem; }
 .lang-switch .dropdown-item.active { font-weight: bold; }
 </style>
+<script>
+/* CSRF：给所有非幂等的 fetch 请求自动带 X-CSRF-Token（一处覆盖全站写调用）
+   —— 服务端 v1.3.3 起对 Cookie 会话的写请求校验该头，缺失即 403。 */
+(function () {
+  var m = document.querySelector('meta[name="csrf-token"]');
+  var tok = m ? m.getAttribute('content') : '';
+  if (!tok) { return; }
+  var orig = window.fetch;
+  window.fetch = function (input, init) {
+    init = init || {};
+    var method = String(init.method || (input && input.method) || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      var h = init.headers;
+      var isToken = function (k) { return String(k).toLowerCase() === 'x-csrf-token'; };
+      if (typeof Headers !== 'undefined' && h instanceof Headers) {
+        if (!h.has('X-CSRF-Token')) { h.set('X-CSRF-Token', tok); }
+        init.headers = h;
+      } else if (Array.isArray(h)) {
+        if (!h.some(function (p) { return isToken(p[0]); })) { h.push(['X-CSRF-Token', tok]); }
+        init.headers = h;
+      } else {
+        var merged = {};
+        Object.keys(h || {}).forEach(function (k) { if (!isToken(k)) { merged[k] = h[k]; } });
+        merged['X-CSRF-Token'] = tok;
+        init.headers = merged;
+      }
+    }
+    return orig.call(this, input, init);
+  };
+})();
+</script>
 </head>
 <body class="lang-{{ lang }}">
 <nav class="navbar navbar-dark bg-dark fixed-top">
@@ -56,7 +88,10 @@ pre { background: #1e293b; color: #e2e8f0; padding: 12px; border-radius: 6px; fo
         <span class="badge bg-secondary">{{ _("role." + (current_user.role or "viewer")) }}</span>
       </span>
       {% endif %}
-      <a href="/logout" class="btn btn-outline-light btn-sm"><i class="bi bi-box-arrow-right"></i> {{ _("nav.logout") }}</a>
+      <form method="post" action="/logout" class="d-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-outline-light btn-sm"><i class="bi bi-box-arrow-right"></i> {{ _("nav.logout") }}</button>
+      </form>
       {% endif %}
     </div>
   </div>

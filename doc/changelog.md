@@ -6,7 +6,18 @@
 
 ## v1.3.3（2026-12-19）
 
-> 本版三件事：**通道扩充**（内置通道 7 → 15）、**API 完善**（外部集成密钥 + 投递核对）、**WebUI 鉴权**（账号 + 角色）。
+> 本版三件事：**通道扩充**（内置通道 7 → 15）、**API 完善**（外部集成密钥 + 投递核对）、**WebUI 鉴权**（账号 + 角色），并在架构评审后并入 9 组安全加固。
+
+### ⚠️ 升级注意（本版破坏性变更）
+
+| 变更 | 影响 | 怎么办 |
+|---|---|---|
+| 只配 `EGO_AUTH_DISABLED=1` 的实例 | **后门不再生效**（启动日志 ERROR 说明原因），实例变为需登录 | 测试实例补 `EGO_AUTH_DISABLED_ACK=risk`；生产实例应当直接去掉这个变量 |
+| WebUI 写请求 | 强制 CSRF：非幂等 `/api/` 请求缺 `X-CSRF-Token` → 403；退出登录改 POST | 浏览器无感（页面自动带）；**模拟 WebUI 会话的脚本**要改用集成密钥，或先取页面 csrf |
+| 挂在反向代理后的实例 | `X-Forwarded-For` 默认不再信任 → 登录失败锁定会把所有用户算成同一个桶 | 配 `EGO_TRUSTED_PROXIES`（逗号分隔 IP/CIDR） |
+| 会话生命周期 | 改口令 / 改角色 / 停用 / 删除账号后，该账号已登录会话**立即失效** | 属预期；改自己口令不会踢掉当前设备 |
+
+（后门本身保留：用户 2026-12-19 明确批准测试实例可用，但本版起需显式 ACK。取代方案——一次性管理员账号 + `expires_at`——已排入 v1.3.4。）
 
 ### 通道扩充：内置通道 7 → 15
 
@@ -34,13 +45,38 @@
 - **自助设置**：登录页可创建第一个管理员；「设置 → WebUI 账号」可增删账号、改角色、启停、重设口令；任何角色都能改自己的口令（需旧口令）。
 - **拒绝语义**：角色不足返回 403 + `error_code:"insufficient_role"` + `action`(read/write/code/system) + `required_role`。
 - **后门开关**：`EGO_AUTH_DISABLED=1` 跳过 WebUI 鉴权（仅内网测试），页面常驻红色横幅 + 启动日志告警。
-- 登录失败保护沿用 per-IP 5 次 / 300s；`EGO_AUTH_TOKEN` 全局令牌保持管理员级兼容。
+- 登录失败保护：按 **IP + 账号** 双维度计数，5 次触发锁定并**逐步延长**（300s → 600s → 1200s … 上限 1h）；`EGO_AUTH_TOKEN` 全局令牌保持管理员级兼容。
+
+### 安全加固（架构评审后并入本版；本版尚未上线）
+
+评审指出本版新增的安全边界缺生命周期与故障处理，以下 8 组修复全部并入 v1.3.3（未上线前一并带上，不另开补丁版）：
+
+1. **会话可即时撤销**（评审排名第 1）：`users.session_version` 版本号（老库自动 `ALTER TABLE` 补列）。登录时把 `uid` + 版本号写进 session，请求时以库为准校验；
+   改口令 / 改角色 / 停用 / 删除账号 → 版本号 +1 → **旧 session 立即作废**（改自己口令时当前设备保持登录，其它设备作废）。
+2. **判定链统一**：`_is_authenticated()`、`_page_gate()`、CSRF 预检全部改走 `api.context.current_role()`，不再各处直接读 `session["role"]`——
+   这是撤销能生效的前提（评审原话：角色变更不会自动生效）。
+3. **CSRF**：session 签发 `csrf` token；所有非幂等的 `/api/` 写请求必须带 `X-CSRF-Token`（页面由 `base.html` 的 fetch 包装自动带，`<form>` 带 `csrf_token` 字段），
+   跨站 `Origin`/`Referer` 一票否决 → 403 + `error_code:"csrf_missing"|"csrf_mismatch"|"cross_origin"`。退出登录由 GET 改 **POST**（GET 登出可被跨站触发）。
+   集成密钥 / Bearer 调用方不带 cookie，不参与这套；`EGO_CSRF_ENFORCE=0` 只作过渡逃生口（只告警）。
+4. **可信代理**：`X-Forwarded-For` **默认一律不信**，只有直连方在 `EGO_TRUSTED_PROXIES`（IP/CIDR 逗号列表）里才解析，并从右往左取第一个不可信跳。
+   否则客户端伪造该头就能换掉限流桶，锁定形同虚设。未配代理却收到 XFF 时启动期打一次 WARNING。
+5. **限流补强**：登录按 `ip:` 与 `user:` 双桶；**改自己口令纳入限流**（`pwme:` 桶，旧口令错误计数 + 429 + `Retry-After`）——
+   原先该处调的是个 `return None` 的空函数，旧口令可无限在线猜。
+6. **签名顺序**：集成密钥先验签、**再**占用 nonce（`api_nonces` 主键 `(key_id,nonce)` 保证原子）——错签名不再往库里灌行，也不会把合法调用正要用的 nonce 抢掉。
+7. **口令哈希硬化**：`verify_password()` 对存储的迭代次数做范围校验（1e3~1e6，超出拒算并告警），口令长度上限 128（四处入口统一）。
+8. **SMTP 部分成功不再被吞**：逐收件人投递时若出现「部分成功」，返回值仍是成功（避免已收到的人重复收信），但把缺口写进 `error`，
+   投递记录 / 日志页 / `GET /api/delivery/<trace_id>` 都能看见；`_reconnect()` 失败时不再把剩余收件人往死连接上投，改记为「未投递（连接不可用）」。
+   收件人级子投递与「只重试失败者」属状态语义改造，留给 v1.3.4。
+
+另外：`GET /api/health` 新增 `checks.auth.auth_disabled`，后门开着可被外部监控发现（后门日志升级为 ERROR）。
+后门本版起需**显式确认**：只配 `EGO_AUTH_DISABLED=1` 不生效，必须同时 `EGO_AUTH_DISABLED_ACK=risk`（防误配、防直接复制别人的 compose）。取代方案（一次性管理员账号 + `expires_at`）已排入 v1.3.4。
 
 ### 测试与兼容
 
-- 全量 `pytest` **474 passed**（本版新增：`tests/test_native_channels.py` 33 例、`tests/test_api_keys.py` 21 例、`tests/test_web_auth.py` 17 例）。
+- 全量 `pytest` **497 passed**（本版新增：`tests/test_native_channels.py` 33 例、`tests/test_api_keys.py` 21 例、`tests/test_web_auth.py` 17 例、`tests/test_v133_security.py` 23 例）。
+- 真机验证：临时 strict 实例（独立端口 + 独立库）+ 浏览器实测「新建模板」写请求 200、CSRF 拒绝 0 次；验证用的临时实例与探针库已清理。
 - 新通道 `EGO_MIN_VERSION = "1.3"` —— 仓库里它是 metadata，不做运行期门控。
-- 数据库无破坏性变更：新增 `api_keys`、`api_nonces`、`users` 三张表，旧库自动建表。
+- 数据库无破坏性变更：新增 `api_keys`、`api_nonces`、`users` 三张表；`users` 再补 `session_version` 列——旧库自动建表/补列，无需手工迁移。
 - ⚠️ **已知代价**：`api_keys.secret` 明文入库是 HMAC 对称验签的必要代价（服务端要能重算签名）——
   **数据库或备份 ZIP 泄露等同集成密钥泄露**。JSON 导出仍脱敏为 `***`。
 

@@ -14,7 +14,9 @@ import log
 import i18n
 import api_keys
 import auth_users
+from api.context import current_role
 from flask import Flask, request, jsonify, session, redirect, g
+from urllib.parse import urlsplit
 
 
 def create_app(source_mgr=None):
@@ -70,8 +72,17 @@ def create_app(source_mgr=None):
     # 只应在内网测试实例用；启动与每个请求都会打日志，避免“忘了自己开着后门”。
     AUTH_DISABLED = os.getenv("EGO_AUTH_DISABLED", "").strip().lower() in ("1", "true", "yes", "on")
     if AUTH_DISABLED:
-        log.logger.warning("EGO_AUTH_DISABLED is ON — WebUI auth is bypassed (backdoor mode). "
-                           "Never enable this on a reachable network.")
+        # v1.3.3 起需显式确认风险：只配 EGO_AUTH_DISABLED 不再生效（防误配 / 防复制别人的 compose）。
+        ack = os.getenv("EGO_AUTH_DISABLED_ACK", "").strip().lower()
+        if ack != "risk":
+            AUTH_DISABLED = False
+            log.logger.error("EGO_AUTH_DISABLED=1 被忽略：必须同时设 EGO_AUTH_DISABLED_ACK=risk 才生效。"
+                           "这是显式风险确认——后门等于任何能访问该端口的人都是 admin。"
+                           "若只是想临时调试，建议改用一次性管理员账号（见 EGO_V134_TODO）。")
+        else:
+            log.logger.error("EGO_AUTH_DISABLED is ON（已 ACK）— WebUI auth is BYPASSED (backdoor mode). "
+                           "Anyone who can reach this port is admin. Never enable it on a reachable "
+                           "network; /api/health exposes checks.auth.auth_disabled=true.")
 
     def _web_mode():
         """disabled=后门全开 | setup=库里还没有任何口令（引导模式）| strict=必须口令登录"""
@@ -81,13 +92,24 @@ def create_app(source_mgr=None):
 
     app.config["EGO_AUTH_DISABLED"] = AUTH_DISABLED
 
+    # CSRF（v1.3.3 安全加固）：Cookie 会话的状态修改请求必须带 X-CSRF-Token。
+    # EGO_CSRF_ENFORCE=0 只作过渡逃生口（只告警不拦），下个小版本移除。
+    app.config["EGO_CSRF_ENFORCE"] = os.getenv(
+        "EGO_CSRF_ENFORCE", "1").strip().lower() not in ("0", "false", "no", "off")
+
     # 模板用：顶部横幅（引导模式提示设口令）+ 右上角账号显示
     @app.context_processor
     def _auth_ctx():
         user = None
         if session.get("username"):
-            user = {"username": session.get("username"), "role": session.get("role") or "admin"}
-        return {"web_mode": _web_mode(), "current_user": user}
+            user = {"username": session.get("username"),
+                    "role": current_role() or session.get("role") or "admin"}
+        # CSRF token 一律签发：引导模式的 session 里没有 username，但也需要能写
+        tok = session.get("csrf")
+        if not tok:
+            tok = secrets.token_hex(16)
+            session["csrf"] = tok
+        return {"web_mode": _web_mode(), "current_user": user, "csrf_token": tok or ""}
 
     def _is_authenticated():
         # 1) 外部集成密钥（X-EGo-Key-Id + HMAC 签名）——严格模式：
@@ -103,8 +125,9 @@ def create_app(source_mgr=None):
             g.ego_key = row          # guard 据此做 scope 判定
             return True
 
-        # 2) WebUI 账号 session（角色决定能做什么，见 guard）
-        if session.get("role"):
+        # 2) WebUI 账号 session（角色决定能做什么，见 guard）。
+        #    一律经 current_role() 以库为准：账号被停用/改角色/改口令 → 会话即失效
+        if current_role():
             return True
 
         mode = _web_mode()
@@ -198,6 +221,49 @@ def create_app(source_mgr=None):
         if _SYSTEM_RE.match(path or ""):
             return "system"
         return "write"
+
+    _UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+    def _session_authenticated():
+        return bool(current_role())
+
+    @app.before_request
+    def _csrf_guard():
+        """Cookie 会话的状态修改请求必须带 CSRF token（v1.3.3 安全加固）。
+
+        只管浏览器会话：Bearer / 集成密钥调用方不带 cookie，天然不参与这套。
+        页面写请求由 base.html 的 fetch 包装自动带 X-CSRF-Token；
+        真正的 <form> 提交（退出登录）带 csrf_token 字段。跨站 Origin/Referer 一票否决。
+        """
+        if request.method not in _UNSAFE_METHODS:
+            return None
+        if app.config.get("EGO_AUTH_DISABLED"):
+            return None      # 后门模式本来就没有鉴权，无从保护
+        if not _session_authenticated():
+            return None
+        origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
+        if origin:
+            host = (urlsplit(origin).netloc or "").lower()
+            if host and host != (request.host or "").lower():
+                log.logger.warning("CSRF: cross-origin %s %s from %s rejected",
+                                   request.method, request.path, host)
+                return jsonify({"status": "error", "error": "cross-origin request rejected",
+                                "error_code": "cross_origin"}), 403
+        expect = session.get("csrf") or ""
+        got = request.headers.get("X-CSRF-Token") or ""
+        if not got and request.mimetype == "application/x-www-form-urlencoded":
+            got = request.form.get("csrf_token") or ""
+        if expect and got and hmac.compare_digest(got, expect):
+            return None
+        if not app.config.get("EGO_CSRF_ENFORCE"):
+            log.logger.warning("CSRF token missing on %s %s (EGO_CSRF_ENFORCE=off: 只告警)",
+                               request.method, request.path)
+            return None
+        log.logger.warning("CSRF: %s %s rejected (token missing or mismatched)",
+                           request.method, request.path)
+        return jsonify({"status": "error", "error": "CSRF token missing or mismatched",
+                        "error_code": "csrf_missing" if not got else "csrf_mismatch"}), 403
+
 
     @app.before_request
     def _query_only_guard():
@@ -301,7 +367,7 @@ def create_app(source_mgr=None):
             return
         if request.path.startswith("/api/"):
             return                                        # API 由 _is_authenticated + guard 管
-        if session.get("role") or session.get("authenticated"):
+        if current_role():
             return
         # 未登录访问页面 → 送他去登录页（引导模式给“先进去用”，严格模式必须口令）
         if request.accept_mimetypes.accept_html or request.method in ("GET", "HEAD"):

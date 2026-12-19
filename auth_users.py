@@ -16,11 +16,14 @@ import hashlib
 import hmac
 import os
 import secrets
+import time
 
 import db
 import log
 
-PBKDF2_ITERATIONS = 100_000     # 路由器是 ARM，10 万次约 0.5~1.5s；登录频次低，可接受
+PBKDF2_ITERATIONS = 100_000
+_ITERS_MIN, _ITERS_MAX = 1_000, 1_000_000   # verify 允许范围，超出视为损坏/恶意
+PW_MIN_LEN, PW_MAX_LEN = 6, 128     # 路由器是 ARM，10 万次约 0.5~1.5s；登录频次低，可接受
 ROLES = ("admin", "operator", "viewer")
 _ALGO = "pbkdf2_sha256"
 
@@ -40,8 +43,12 @@ def verify_password(password, stored):
         algo, iters, salt, want = stored.split("$")
         if algo != _ALGO:
             return False
+        iters = int(iters)
+        if iters < _ITERS_MIN or iters > _ITERS_MAX:
+            log.logger.error("user hash has out-of-range iterations=%s; refusing to compute", iters)
+            return False
         dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
-                                 bytes.fromhex(salt), int(iters))
+                                 bytes.fromhex(salt), iters)
         return hmac.compare_digest(dk.hex(), want)
     except (ValueError, TypeError):
         return False
@@ -78,7 +85,7 @@ def create_user(username, password, role="viewer"):
 def list_users():
     """脱敏：不返回 pw_hash。"""
     rows = db._conn().execute(
-        "SELECT id, username, role, enabled, created_at, last_login_at, "
+        "SELECT id, username, role, enabled, session_version, created_at, last_login_at, "
         "CASE WHEN pw_hash = '' THEN 0 ELSE 1 END AS has_password "
         "FROM users ORDER BY id").fetchall()
     return [dict(r) for r in rows]
@@ -92,10 +99,48 @@ def get_user(username):
 
 def get_user_by_id(user_id):
     row = db._conn().execute(
-        "SELECT id, username, role, enabled, created_at, last_login_at, "
+        "SELECT id, username, role, enabled, session_version, created_at, last_login_at, "
         "CASE WHEN pw_hash = '' THEN 0 ELSE 1 END AS has_password "
         "FROM users WHERE id=?", (user_id,)).fetchone()
     return dict(row) if row else None
+
+
+_sv_cache = {}
+_SV_TTL = 5.0            # 秒；账号状态读多写少，5 秒缓存足够
+
+
+def session_user(user_id):
+    """请求级会话校验用：{id, username, role, enabled, session_version} 或 None。
+
+    SQLite 单实例下一次轻量 SELECT 即可，配 5 秒进程内缓存，不需要外部存储。
+    """
+    now = time.time()
+    hit = _sv_cache.get(user_id)
+    if hit and now - hit[0] < _SV_TTL:
+        return hit[1]
+    row = db._conn().execute(
+        "SELECT id, username, role, enabled, session_version FROM users WHERE id=?",
+        (user_id,)).fetchone()
+    rec = dict(row) if row else None
+    _sv_cache[user_id] = (now, rec)
+    return rec
+
+
+def bump_session_version(user_id):
+    """让该账号所有已登录会话作废。返回新号（账号不存在返回 0）。"""
+    conn = db._conn()
+    cur = conn.execute("UPDATE users SET session_version = session_version + 1 WHERE id=?",
+                       (user_id,))
+    conn.commit()
+    _sv_cache.pop(user_id, None)
+    if not cur.rowcount:
+        return 0
+    row = conn.execute("SELECT session_version FROM users WHERE id=?", (user_id,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def invalidate_session_cache():
+    _sv_cache.clear()
 
 
 def set_password(user_id, password):
@@ -106,6 +151,7 @@ def set_password(user_id, password):
                  (hash_password(password), user_id))
     conn.commit()
     invalidate_password_cache()
+    bump_session_version(user_id)      # 改口令 → 旧会话作废（其它设备要重新登录）
 
 
 def set_role(user_id, role):
@@ -113,6 +159,7 @@ def set_role(user_id, role):
     conn.execute("UPDATE users SET role=? WHERE id=?",
                  (normalize_role(role), user_id))
     conn.commit()
+    bump_session_version(user_id)      # 改角色 → 立即按新角色生效
 
 
 def set_enabled(user_id, enabled):
@@ -121,6 +168,7 @@ def set_enabled(user_id, enabled):
                  (1 if enabled in (1, True, "1", "true") else 0, user_id))
     conn.commit()
     invalidate_password_cache()
+    bump_session_version(user_id)      # 停用/启用 → 旧会话作废
 
 
 def delete_user(user_id):

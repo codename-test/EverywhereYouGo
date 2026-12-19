@@ -62,6 +62,7 @@ class TestPasswordHash:
 def _no_global_token():
     orig_tok = os.environ.pop("EGO_AUTH_TOKEN", None)
     orig_bd = os.environ.pop("EGO_AUTH_DISABLED", None)
+    orig_ack = os.environ.pop("EGO_AUTH_DISABLED_ACK", None)
     try:
         yield
     finally:
@@ -69,6 +70,8 @@ def _no_global_token():
             os.environ["EGO_AUTH_TOKEN"] = orig_tok
         if orig_bd:
             os.environ["EGO_AUTH_DISABLED"] = orig_bd
+        if orig_ack:
+            os.environ["EGO_AUTH_DISABLED_ACK"] = orig_ack
 
 
 class TestSetupMode:
@@ -215,18 +218,29 @@ class TestStrictRoles:
 class TestBackdoor:
     """EGO_AUTH_DISABLED=1：完全免鉴权（用户批准保留的后门）。"""
 
-    def _client(self):
+    def _client(self, ack=True):
         os.environ["EGO_AUTH_DISABLED"] = "1"
+        if ack:
+            os.environ["EGO_AUTH_DISABLED_ACK"] = "risk"
+        else:
+            os.environ.pop("EGO_AUTH_DISABLED_ACK", None)
         try:
             return _fresh_client()
         finally:
             os.environ.pop("EGO_AUTH_DISABLED", None)
+            os.environ.pop("EGO_AUTH_DISABLED_ACK", None)
 
     def test_pages_and_api_open_without_login(self):
         c = self._client()
         assert c.get("/settings").status_code == 200
         assert c.get("/api/users").status_code == 200
         assert c.get("/api/backup").status_code == 200
+
+    def test_backdoor_ignored_without_ack(self):
+        """v1.3.3 起：只配 EGO_AUTH_DISABLED 不生效，必须 EGO_AUTH_DISABLED_ACK=risk。"""
+        c = self._client(ack=False)
+        assert c.get("/api/users").status_code == 401, "未 ACK 时后门不应生效"
+        assert c.get("/settings").status_code == 302, "未 ACK 时页面要跳登录"
 
     def test_login_page_redirects_home(self):
         c = self._client()

@@ -224,15 +224,18 @@ def verify(request):
     if abs(int(time.time()) - ts_val) > TIMESTAMP_WINDOW:
         return None, "timestamp out of window"
 
-    if not db.claim_api_nonce(key_id, nonce):
-        return None, "nonce already used (replay?)"
-
+    # 先验签、再占 nonce：否则知道 key_id 的人能用错误签名往 api_nonces 灌行，
+    # 还会把合法调用正要用的 nonce 提前占掉（真请求反被判重放）。
     expect = sign(row["secret"], key_id, ts, nonce,
                   request.method, request_target(request), request.get_data())
     if not hmac.compare_digest(expect, sig):
         log.logger.warning("API key %s: signature mismatch on %s %s",
                            key_id, request.method, request.path)
         return None, "bad signature"
+
+    # api_nonces 主键是 (key_id, nonce)，INSERT OR IGNORE 即原子占位
+    if not db.claim_api_nonce(key_id, nonce):
+        return None, "nonce already used (replay?)"
 
     db.touch_api_key(key_id)
     return row, None

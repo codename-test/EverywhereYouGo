@@ -61,7 +61,13 @@ EGO_AUTH_TOKEN=your-secret-token python3 main.py
 - API calls require `Authorization: Bearer your-secret-token` header
 - Health check `/api/health` stays unauthenticated
 
-**Backdoor switch (internal testing only)**: `EGO_AUTH_DISABLED=1` skips WebUI authentication entirely; a red warning banner stays on every page and the startup log warns. Never set this on an instance reachable from outside.
+**Backdoor switch (internal testing only, explicit acknowledgement required)**: `EGO_AUTH_DISABLED=1` skips WebUI authentication entirely, but **since v1.3.3 it also needs `EGO_AUTH_DISABLED_ACK=risk`** — without it the switch is ignored and the startup log records an ERROR. When active, a red warning banner stays on every page, the startup log records it at ERROR level, and `GET /api/health` reports `checks.auth.auth_disabled`. Never set these on an instance reachable from outside; for temporary debugging prefer a one-off admin account (`expires_at` lands in v1.3.4).
+
+**CSRF**: non-idempotent `/api/` calls made with a cookie session must carry `X-CSRF-Token` (the UI attaches it automatically; a cross-origin `Origin`/`Referer` is rejected outright), and logout is POST. Scripts driving the WebUI session must read the csrf value from the page; programmatic integrations should use integration keys instead.
+
+**Reverse proxy**: `X-Forwarded-For` is not trusted by default. Behind nginx or another proxy, list the proxy addresses in `EGO_TRUSTED_PROXIES` (comma-separated IPs/CIDRs), otherwise login lockouts count every user as one bucket.
+
+**Session revocation**: after a password change, role change, disable or delete, that account's existing sessions become invalid immediately (version counter) and must log in again.
 
 Optionally set `EGO_SECRET_KEY` for a persistent Flask session key.
 - Health check `/api/health` does not require authentication
@@ -331,7 +337,10 @@ Built-in Chinese and English bilingual support, switch languages anytime via lan
 | `DB_PATH` | `ego.db` | Database path |
 | `LOG_LEVEL` | `INFO` | Log level |
 | `EGO_AUTH_TOKEN` | *(empty)* | Global access token (admin level, legacy) |
-| `EGO_AUTH_DISABLED` | `0` | =1 skips WebUI auth entirely (backdoor, internal testing only; never on reachable instances) |
+| `EGO_AUTH_DISABLED` | `0` | =1 skips WebUI auth entirely (backdoor, internal testing only; never on reachable instances; surfaced by `/api/health`) |
+| `EGO_AUTH_DISABLED_ACK` | empty | Must equal `risk` for the backdoor to take effect (explicit risk acknowledgement since v1.3.3; otherwise it is ignored and logged at ERROR) |
+| `EGO_TRUSTED_PROXIES` | empty | Comma-separated IPs/CIDRs. `X-Forwarded-For` is parsed only when the direct peer is listed; required behind reverse proxies or rate-limit buckets collapse onto the proxy IP |
+| `EGO_CSRF_ENFORCE` | `1` | =0 downgrades CSRF enforcement to warnings only (transition escape hatch, removed in the next minor) |
 | `EGO_SECRET_KEY` | *(auto)* | Flask session key |
 | `EGO_INGRESS_WORKERS` | `8` | Ingress worker threads per port source |
 | `EGO_INGRESS_MAX_QUEUE` | `200` | Ingress queue cap; beyond it returns 503 (backpressure) |

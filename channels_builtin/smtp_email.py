@@ -275,12 +275,16 @@ class Channel(BaseChannel):
             return False, err
 
         recipients = self._all_recipients()
-        delivered, failed = [], []
+        delivered, failed, skipped = [], [], []
         server = None
+        conn_dead = False
         try:
             server, _mode = self._connect()
             server.login(self.username, self.password)
             for addr in recipients:
+                if conn_dead:
+                    skipped.append(addr)      # 连接已不可用，不再往死连接上投
+                    continue
                 try:
                     msg = self._build_message(title, content, to_one=addr)
                     server.send_message(msg, from_addr=self._sender(), to_addrs=[addr])
@@ -288,12 +292,19 @@ class Channel(BaseChannel):
                 except smtplib.SMTPRecipientsRefused as e:
                     log.logger.warning(f"SMTP 收件人被拒 {addr}: {e.recipients}")
                     failed.append(f"{addr}: 被拒")
-                    # 连接可能已断，重连后继续投其他人
-                    server = self._reconnect(server)
+                    nxt = self._reconnect(server)   # 连接可能已断，重连后继续投其他人
+                    if nxt is server:
+                        conn_dead = True            # 区分「单收件人拒收」与「连接不可用」
+                    else:
+                        server = nxt
                 except smtplib.SMTPServerDisconnected as e:
                     log.logger.warning(f"SMTP 连接断开（{addr}）: {e}")
                     failed.append(f"{addr}: 连接断开")
-                    server = self._reconnect(server, relogin=True)
+                    nxt = self._reconnect(server, relogin=True)
+                    if nxt is server:
+                        conn_dead = True
+                    else:
+                        server = nxt
                 except smtplib.SMTPException as e:
                     log.logger.warning(f"SMTP 投递失败 {addr}: {e}")
                     failed.append(f"{addr}: {e}")
@@ -319,9 +330,19 @@ class Channel(BaseChannel):
         log.logger.info(
             f"SMTP via {self.host}:{self.port} → 成功 {len(delivered)}/{len(recipients)}"
             + (f"，失败: {failed}" if failed else "")
+            + (f"，未投递: {skipped}" if skipped else "")
         )
         if not delivered:
             return False, "全部收件人投递失败：" + "; ".join(failed)[:300]
+        if failed or skipped:
+            # 部分成功：仍视为已投递（不整批重试，免得收到的人重复收信），
+            # 但把缺口写进 error，让投递记录 / 日志页 / 外部核对接口都看得见。
+            bits = []
+            if failed:
+                bits.append("失败 %d: %s" % (len(failed), "; ".join(failed)[:200]))
+            if skipped:
+                bits.append("未投递 %d: %s（SMTP 连接不可用）" % (len(skipped), ", ".join(skipped)[:200]))
+            return True, "部分成功 %d/%d；%s" % (len(delivered), len(recipients), "；".join(bits))
         return True, ""
 
     def _reconnect(self, server, relogin=False):

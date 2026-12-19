@@ -176,7 +176,12 @@ def _send_via_channel(ch, tmpl, msg, trace_id, channel_id, dedup_key=""):
         result["ok"] = bool(ok)
         if ok:
             _record_dedup(channel_id, dedup_key)
-            log.logger.info(f"[{trace_id}] Sent via {ch_name}")
+            if err:
+                # 部分成功这类告警要落到投递记录（判定仍只看 ok，不影响重试/熔断）
+                result["error"] = str(err)[:300]
+                log.logger.warning(f"[{trace_id}] Sent via {ch_name} (with warning): {err}")
+            else:
+                log.logger.info(f"[{trace_id}] Sent via {ch_name}")
         else:
             if circuit_breaker.is_throttle(err):
                 # HTTP 429/408 可恢复限流 → 标记为应 defer（不消耗重试）

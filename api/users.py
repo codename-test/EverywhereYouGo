@@ -11,6 +11,7 @@ from flask import Blueprint, jsonify, request, session
 import auth_users
 import log
 from api.context import current_role
+from api.auth import throttle_blocked, throttle_hit, throttle_retry_after, throttle_clear
 
 users_bp = Blueprint("users", __name__)
 
@@ -41,8 +42,10 @@ def api_users_create():
     data = request.json or {}
     password = data.get("password") or ""
     try:
-        if len(password) < 6:
-            raise ValueError("password too short (min 6)")
+        if len(password) < auth_users.PW_MIN_LEN:
+            raise ValueError("password too short (min %d)" % auth_users.PW_MIN_LEN)
+        if len(password) > auth_users.PW_MAX_LEN:
+            raise ValueError("password too long (max %d)" % auth_users.PW_MAX_LEN)
         uid = auth_users.create_user(data.get("username", ""), password,
                                      data.get("role", "viewer"))
     except ValueError as e:
@@ -65,8 +68,10 @@ def api_users_update(user_id):
         auth_users.set_enabled(user_id, data.get("enabled"))
     if data.get("password"):
         try:
-            if len(data["password"]) < 6:
-                raise ValueError("password too short (min 6)")
+            if len(data["password"]) < auth_users.PW_MIN_LEN:
+                raise ValueError("password too short (min %d)" % auth_users.PW_MIN_LEN)
+            if len(data["password"]) > auth_users.PW_MAX_LEN:
+                raise ValueError("password too long (max %d)" % auth_users.PW_MAX_LEN)
             auth_users.set_password(user_id, data["password"])
         except ValueError as e:
             return jsonify({"status": "error", "error": str(e)}), 400
@@ -105,18 +110,27 @@ def api_users_me_password():
     if not user:
         return jsonify({"status": "error", "error": "user not found",
                         "error_code": "user_not_found"}), 404
+    # 旧口令可被在线暴力猜：纳入限流（v1.3.3 安全加固，原先这里是个空函数）
+    bucket = "pwme:" + (username or "").lower()
+    if throttle_blocked(bucket):
+        resp = jsonify({"status": "error", "error": "too many attempts",
+                        "error_code": "too_many_attempts"})
+        resp.headers["Retry-After"] = str(throttle_retry_after(bucket) or 300)
+        return resp, 429
     # 改口令必须证明知道旧口令
     if not auth_users.verify_password(data.get("old_password", ""), user.get("pw_hash") or ""):
-        _record_fail()
+        throttle_hit(bucket)
+        log.logger.warning("password change rejected (old password mismatch): %s", username)
         return jsonify({"status": "error", "error": "old password mismatch",
                         "error_code": "old_password_mismatch"}), 403
     new = data.get("password") or ""
-    if len(new) < 6:
+    if len(new) < auth_users.PW_MIN_LEN or len(new) > auth_users.PW_MAX_LEN:
         return jsonify({"status": "error", "error": "password too short (min 6)"}), 400
     auth_users.set_password(user["id"], new)
+    throttle_clear(bucket)
+    # 改自己的口令：其它设备的会话作废，当前设备保持（把本会话的版本号跟上新值）
+    _rec = auth_users.session_user(user["id"])
+    if _rec and session.get("uid") == _rec["id"]:
+        session["sv"] = _rec["session_version"]
     log.logger.info("password changed by self: %s", username)
     return jsonify({"status": "ok"})
-
-
-def _record_fail():
-    return None

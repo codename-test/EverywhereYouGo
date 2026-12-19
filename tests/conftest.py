@@ -51,3 +51,31 @@ def _isolated_db():
         _reset_thread_conn()
         _dbconn.DB_PATH = old_path
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ── CSRF：模拟浏览器行为，给非幂等请求自动带 X-CSRF-Token ──
+# 服务端 v1.3.3 起对 Cookie 会话的写请求校验 CSRF token；浏览器由 base.html 的
+# fetch 包装带该头，测试端在此统一注入，等价于真实浏览器路径。
+def pytest_configure(config):
+    from flask import Flask
+    from flask.testing import FlaskClient
+
+    class CsrfTestClient(FlaskClient):
+        def open(self, *args, **kwargs):
+            method = (kwargs.get("method") or (args[0] if args else "GET")).upper()
+            if method in ("POST", "PUT", "PATCH", "DELETE"):
+                headers = kwargs.get("headers")
+                pairs = []
+                if isinstance(headers, dict):
+                    pairs = list(headers.items())
+                elif isinstance(headers, (list, tuple)):
+                    pairs = list(headers)
+                if not any(str(k).lower() == "x-csrf-token" for k, _v in pairs):
+                    with self.session_transaction() as sess:
+                        tok = sess.get("csrf")
+                    if tok:
+                        pairs.append(("X-CSRF-Token", tok))
+                    kwargs["headers"] = pairs
+            return super().open(*args, **kwargs)
+
+    Flask.test_client_class = CsrfTestClient

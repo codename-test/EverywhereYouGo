@@ -61,7 +61,13 @@ EGO_AUTH_TOKEN=your-secret-token python3 main.py
 - API 调用需携带 `Authorization: Bearer your-secret-token` 请求头
 - 健康检查 `/api/health` 无需认证
 
-**后门开关（仅内网测试）**：`EGO_AUTH_DISABLED=1` 完全跳过 WebUI 鉴权，页面顶部常驻红色警告横幅、启动日志也会告警。可被外部访问的实例**绝不能**带这个变量。
+**后门开关（仅内网测试，需显式确认）**：`EGO_AUTH_DISABLED=1` 完全跳过 WebUI 鉴权，但 **v1.3.3 起必须同时设 `EGO_AUTH_DISABLED_ACK=risk`**，否则该开关被忽略并在启动日志打 ERROR。后门生效时页面顶部常驻红色警告横幅、启动日志按 ERROR 记录，`GET /api/health` 的 `checks.auth.auth_disabled` 也会暴露此状态。可被外部访问的实例**绝不能**带这两个变量；临时调试更推荐一次性管理员账号（v1.3.4 提供 `expires_at`）。
+
+**CSRF**：Cookie 会话的非幂等 `/api/` 请求必须带 `X-CSRF-Token`（页面自动带，跨站 `Origin`/`Referer` 直接 403），退出登录为 POST。脚本若要模拟 WebUI 会话，需先取页面里的 csrf 值；程序集成请用「集成密钥」。
+
+**反向代理**：`X-Forwarded-For` 默认不信任。EGo 挂在 nginx 等反代后面时，把代理地址写进 `EGO_TRUSTED_PROXIES`（逗号分隔 IP/CIDR），否则登录失败锁定会把所有用户算成同一个桶。
+
+**会话撤销**：改口令 / 改角色 / 停用 / 删除账号后，该账号已登录的会话立即失效（版本号机制），要重新登录。
 
 可选设置 `EGO_SECRET_KEY` 自定义 Flask session 密钥。
 
@@ -309,7 +315,10 @@ def parse(raw_body: bytes, headers: dict, query_params: dict) -> dict:
 | `DB_PATH` | `ego.db` | 数据库路径 |
 | `LOG_LEVEL` | `INFO` | 日志等级 |
 | `EGO_AUTH_TOKEN` | *(空)* | 全局访问令牌（管理员级，兼容旧版） |
-| `EGO_AUTH_DISABLED` | `0` | =1 完全跳过 WebUI 鉴权（后门口，仅内网测试；外部可达实例禁用） |
+| `EGO_AUTH_DISABLED` | `0` | =1 完全跳过 WebUI 鉴权（后门口，仅内网测试；外部可达实例禁用；`/api/health` 会暴露该状态） |
+| `EGO_AUTH_DISABLED_ACK` | 空 | 必须等于 `risk` 后门口才生效（v1.3.3 起的显式风险确认；缺失时后门被忽略并打 ERROR） |
+| `EGO_TRUSTED_PROXIES` | 空 | 逗号分隔 IP/CIDR。只有直连方在此列表内才解析 `X-Forwarded-For`；反代部署必配，否则限流按代理 IP 计数 |
+| `EGO_CSRF_ENFORCE` | `1` | =0 时 CSRF 校验只告警不拦（过渡逃生口，下个小版本移除） |
 | `EGO_SECRET_KEY` | *(自动)* | Flask session 密钥 |
 | `EGO_INGRESS_WORKERS` | `8` | 每个端口数据源的入口工作线程数 |
 | `EGO_INGRESS_MAX_QUEUE` | `200` | 入口等待队列上限，超出返回 503（背压） |

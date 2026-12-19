@@ -182,6 +182,7 @@ def init_db():
             pw_hash       TEXT    NOT NULL DEFAULT '',
             role          TEXT    NOT NULL DEFAULT 'viewer',  -- admin | operator | viewer
             enabled       INTEGER DEFAULT 1,
+            session_version INTEGER NOT NULL DEFAULT 1,  -- 改口令/改角色/停用即 +1
             created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             last_login_at TIMESTAMP
         );
@@ -237,6 +238,12 @@ def init_db():
         pass
     try:
         conn.execute("ALTER TABLE source_channels ADD COLUMN urgent INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+
+    # users: 会话撤销版本号（v1.3.3 安全加固）——老库补列，默认 1
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1")
     except sqlite3.OperationalError:
         pass
 
