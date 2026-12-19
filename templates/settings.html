@@ -118,6 +118,109 @@
 </div>
 
 <div id="importResult" class="mt-3 d-none"></div>
+
+<!-- 外部集成密钥（key_id + secret 一对，HMAC 请求签名） -->
+<div class="card mt-4">
+  <div class="card-header"><i class="bi bi-key"></i> {{ _("set.keys_title") }}</div>
+  <div class="card-body">
+    <p class="text-muted small">{{ _("set.keys_intro") }}</p>
+
+    <table class="table table-sm align-middle">
+      <thead><tr>
+        <th>{{ _("set.keys_col_name") }}</th>
+        <th>key_id</th>
+        <th>{{ _("set.keys_col_scopes") }}</th>
+        <th>{{ _("set.keys_col_created") }}</th>
+        <th>{{ _("set.keys_col_lastused") }}</th>
+        <th>{{ _("set.keys_col_status") }}</th>
+        <th></th>
+      </tr></thead>
+      <tbody id="keysBody"><tr><td colspan="7" class="text-muted">{{ _("common.loading") }}</td></tr></tbody>
+    </table>
+
+    <hr>
+    <div class="row g-2 align-items-start">
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.keys_name") }}</label>
+        <input id="keyName" class="form-control form-control-sm" placeholder="{{ _('set.keys_name_ph') }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small">{{ _("set.keys_days") }}</label>
+        <input id="keyDays" type="number" min="1" max="3650" class="form-control form-control-sm" placeholder="{{ _('set.keys_days_ph') }}">
+      </div>
+      <div class="col-md-7">
+        <label class="form-label small">{{ _("set.keys_scopes") }}</label>
+        <div id="scopeBoxes" class="d-flex flex-wrap gap-3"></div>
+      </div>
+    </div>
+    <button class="btn btn-primary btn-sm mt-3" onclick="createKey()"><i class="bi bi-plus-lg"></i> {{ _("set.keys_create") }}</button>
+    <div id="keyResult" class="mt-3"></div>
+    <div class="alert alert-warning small mt-3 mb-0">{{ _("set.keys_notice") }}</div>
+  </div>
+</div>
+
+<!-- WebUI 账号（多用户 + 角色分级） -->
+<div class="card mt-4">
+  <div class="card-header"><i class="bi bi-people"></i> {{ _("set.users_title") }}</div>
+  <div class="card-body">
+    <p class="text-muted small">{{ _("set.users_intro") }}</p>
+
+    {# 后门模式下没有 session 用户，但同样需要能管账号，故一并放行 #}
+    {% if (current_user and current_user.role == 'admin') or web_mode == 'disabled' %}
+    <table class="table table-sm align-middle">
+      <thead><tr>
+        <th>{{ _("set.users_col_name") }}</th>
+        <th>{{ _("set.users_col_role") }}</th>
+        <th>{{ _("set.users_col_created") }}</th>
+        <th>{{ _("set.users_col_lastused") }}</th>
+        <th>{{ _("set.users_col_status") }}</th>
+        <th></th>
+      </tr></thead>
+      <tbody id="usersBody"><tr><td colspan="6" class="text-muted">{{ _("common.loading") }}</td></tr></tbody>
+    </table>
+
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.users_username") }}</label>
+        <input id="uName" class="form-control form-control-sm">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.users_password") }}</label>
+        <input id="uPass" type="password" class="form-control form-control-sm" placeholder="{{ _('set.users_password_min') }}">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.users_role") }}</label>
+        <select id="uRole" class="form-select form-select-sm">
+          <option value="admin">{{ _("role.admin") }}</option>
+          <option value="operator">{{ _("role.operator") }}</option>
+          <option value="viewer" selected>{{ _("role.viewer") }}</option>
+        </select>
+      </div>
+      <div class="col-md-3">
+        <button class="btn btn-primary btn-sm" onclick="createUser()"><i class="bi bi-plus-lg"></i> {{ _("set.users_add") }}</button>
+      </div>
+    </div>
+    <hr>
+    {% endif %}
+
+    {% if web_mode != 'disabled' %}
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.users_old_pw") }}</label>
+        <input id="myOldPw" type="password" class="form-control form-control-sm">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small">{{ _("set.users_new_pw2") }}</label>
+        <input id="myNewPw" type="password" class="form-control form-control-sm" placeholder="{{ _('set.users_password_min') }}">
+      </div>
+      <div class="col-md-3">
+        <button class="btn btn-outline-primary btn-sm" onclick="changeMyPw()">{{ _("set.users_me_pw") }}</button>
+      </div>
+    </div>
+    {% endif %}
+    <div id="usersResult" class="mt-3"></div>
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -253,5 +356,242 @@ function confirmImport() {
     }
   });
 }
+
+// ── 外部集成密钥 ──
+// 服务端 error 是稳定的英文契约（给外部程序读），界面按 error_code 显示本地文案
+function keyErrMsg(d) {
+  var map = {
+    key_not_found: t("set.keys_err_not_found"),
+    scopes_empty: t("set.keys_err_scopes_empty"),
+    scope_unknown: t("set.keys_err_scope_unknown"),
+    webui_only: t("set.keys_err_webui_only")
+  };
+  var base = map[d.error_code] || d.error || t("common.unknown_error");
+  if (d.error_code === "scope_unknown" && d.error) base += ' (' + d.error + ')';
+  return base;
+}
+
+var _scopeShort = {};   // scope 标识符 → 当前语种短标签（表格徽章用）
+
+function loadKeyScopes() {
+  fetch('/api/key_scopes')
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var html = '';
+      _scopeShort = {};
+      (d.scopes || []).forEach(function(s){ _scopeShort[s.name] = s.short || s.desc || s.name; });
+      (d.scopes || []).forEach(function(s){
+        // 可见文案只出当前语种；scope 标识符（协议名，不翻译）只放在悬停提示里
+        html += '<div class="form-check">'
+              + '<input class="form-check-input" type="checkbox" value="' + s.name + '" id="sc_' + s.name + '">'
+              + '<label class="form-check-label small" for="sc_' + s.name + '" title="' + s.name + '">'
+              + (s.desc || s.short || '')
+              + '</label>'
+              + '</div>';
+      });
+      document.getElementById('scopeBoxes').innerHTML = html;
+      loadKeys();
+    });
+}
+
+function loadKeys() {
+  fetch('/api/keys').then(function(r){ return r.json(); }).then(renderKeys);
+}
+
+function renderKeys(list) {
+  var body = document.getElementById('keysBody');
+  if (!list || !list.length) {
+    body.innerHTML = '<tr><td colspan="7" class="text-muted">' + t("set.keys_none") + '</td></tr>';
+    return;
+  }
+  var html = '';
+  list.forEach(function(k){
+    // 徽章也只出当前语种，标识符留在 title 里给技术排查用
+    var badges = (k.scopes || []).map(function(s){
+      return '<span class="badge bg-secondary me-1" title="' + s + '">' + (_scopeShort[s] || s) + '</span>';
+    }).join('');
+    var st = k.enabled ? '<span class="badge bg-success">' + t("set.keys_active") + '</span>'
+                       : '<span class="badge bg-secondary">' + t("set.keys_revoked") + '</span>';
+    if (k.expires_at) st += '<div class="small text-muted">' + (k.expires_at) + '</div>';
+    html += '<tr>'
+      + '<td>' + (k.name || '') + '</td>'
+      + '<td><code>' + k.key_id + '</code></td>'
+      + '<td class="small">' + badges + '</td>'
+      + '<td class="small">' + (k.created_at || '') + '</td>'
+      + '<td class="small">' + (k.last_used_at || t("set.keys_never")) + '</td>'
+      + '<td>' + st + '</td>'
+      + '<td class="text-end">'
+      + '<button class="btn btn-sm btn-outline-secondary me-1" onclick="toggleKey(' + k.id + ',' + (k.enabled ? 0 : 1) + ')">' + (k.enabled ? t("set.keys_disable") : t("set.keys_enable")) + '</button>'
+      + '<button class="btn btn-sm btn-outline-primary me-1" onclick="rotateKey(' + k.id + ')">' + t("set.keys_rotate") + '</button>'
+      + '<button class="btn btn-sm btn-outline-danger" onclick="deleteKey(' + k.id + ')">' + t("set.keys_delete") + '</button>'
+      + '</td></tr>';
+  });
+  body.innerHTML = html;
+}
+
+function checkedScopes() {
+  var out = [];
+  document.querySelectorAll('#scopeBoxes input:checked').forEach(function(el){ out.push(el.value); });
+  return out;
+}
+
+function createKey() {
+  var name = document.getElementById('keyName').value.trim();
+  var days = document.getElementById('keyDays').value.trim();
+  var scopes = checkedScopes();
+  if (!name) { alert(t("set.keys_need_name")); return; }
+  if (!scopes.length) { alert(t("set.keys_need_scope")); return; }
+  var body = { name: name, scopes: scopes };
+  if (days) body.expires_days = parseInt(days, 10);
+  fetch('/api/keys', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d.error) { document.getElementById('keyResult').innerHTML = '<div class="alert alert-danger">' + keyErrMsg(d) + '</div>'; return; }
+      showSecret(d.key.key_id, d.secret);
+      document.getElementById('keyName').value = '';
+      loadKeys();
+    });
+}
+
+function showSecret(keyId, secret) {
+  document.getElementById('keyResult').innerHTML =
+      '<div class="alert alert-warning small">'
+    + '<div class="fw-bold mb-2">' + t("set.keys_secret_warn") + '</div>'
+    + '<div class="mb-1"><b>key_id</b> <code>' + keyId + '</code></div>'
+    + '<div class="mb-2"><b>secret</b> <code id="secretText">' + secret + '</code>'
+    + ' <button class="btn btn-sm btn-outline-dark" onclick="copySecret()">' + t("set.keys_copy") + '</button></div>'
+    + '<div class="text-muted">' + t("set.keys_close_hint") + '</div>'
+    + '</div>';
+}
+
+function copySecret() {
+  var el = document.getElementById('secretText');
+  if (navigator.clipboard) { navigator.clipboard.writeText(el.textContent); }
+  else {
+    var ta = document.createElement('textarea');
+    ta.value = el.textContent; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+  }
+}
+
+function rotateKey(id) {
+  if (!confirm(t("set.keys_confirm_rotate"))) return;
+  fetch('/api/keys/' + id + '/rotate', { method:'POST' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d.error) { alert(keyErrMsg(d)); return; }
+      showSecret(d.key_id, d.secret);
+    });
+}
+
+function toggleKey(id, enabled) {
+  fetch('/api/keys/' + id, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: enabled}) })
+    .then(function(){ loadKeys(); });
+}
+
+function deleteKey(id) {
+  if (!confirm(t("set.keys_confirm_delete"))) return;
+  fetch('/api/keys/' + id, { method:'DELETE' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if (d.error) alert(keyErrMsg(d)); loadKeys(); });
+}
+
+var _isAdmin = {{ 'true' if (current_user and current_user.role == 'admin') or web_mode == 'disabled' else 'false' }};
+
+function userErrMsg(d) {
+  var map = {
+    user_not_found: t("set.users_err_user_not_found"),
+    cannot_delete_self: t("set.users_err_cannot_delete_self"),
+    old_password_mismatch: t("set.users_err_old_password_mismatch"),
+    no_session_user: t("set.users_err_no_session_user"),
+    insufficient_role: t("set.users_err_no_session_user")
+  };
+  return map[d.error_code] || d.error || t("common.unknown_error");
+}
+
+var _roleLabel = {admin: t("role.admin"), operator: t("role.operator"), viewer: t("role.viewer")};
+
+function loadUsers() {
+  if (!_isAdmin) return;
+  fetch('/api/users').then(function(r){ return r.json(); }).then(renderUsers);
+}
+
+function renderUsers(list) {
+  var body = document.getElementById('usersBody');
+  if (!body) return;
+  if (!list || !list.length) { body.innerHTML = ''; return; }
+  var html = '';
+  list.forEach(function(u){
+    var st = u.enabled ? '<span class="badge bg-success">' + t("set.keys_active") + '</span>'
+                       : '<span class="badge bg-secondary">' + t("set.keys_revoked") + '</span>';
+    html += '<tr>'
+      + '<td>' + (u.username || '') + (u.has_password ? '' : ' <span class="badge bg-warning text-dark">' + t("nav.user_nosetup") + '</span>') + '</td>'
+      + '<td>' + (_roleLabel[u.role] || u.role) + '</td>'
+      + '<td class="small">' + (u.created_at || '') + '</td>'
+      + '<td class="small">' + (u.last_login_at || t("set.keys_never")) + '</td>'
+      + '<td>' + st + '</td>'
+      + '<td class="text-end">'
+      + '<button class="btn btn-sm btn-outline-secondary me-1" onclick="toggleUser(' + u.id + ',' + (u.enabled ? 0 : 1) + ')">' + (u.enabled ? t("set.users_disable") : t("set.users_enable")) + '</button>'
+      + '<button class="btn btn-sm btn-outline-primary me-1" onclick="resetUserPw(' + u.id + ')">' + t("set.users_reset_pw") + '</button>'
+      + '<button class="btn btn-sm btn-outline-danger" onclick="deleteUser(' + u.id + ')">' + t("set.users_delete") + '</button>'
+      + '</td></tr>';
+  });
+  body.innerHTML = html;
+}
+
+function createUser() {
+  var name = document.getElementById('uName').value.trim();
+  var pw = document.getElementById('uPass').value;
+  if (!name || !pw) { alert(t("set.users_need_fields")); return; }
+  fetch('/api/users', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({username: name, password: pw, role: document.getElementById('uRole').value}) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d.error) { alert(userErrMsg(d)); return; }
+      document.getElementById('uName').value = ''; document.getElementById('uPass').value = '';
+      loadUsers();
+    });
+}
+
+function resetUserPw(id) {
+  var pw = prompt(t("set.users_new_pw"));
+  if (!pw) return;
+  fetch('/api/users/' + id, { method:'PUT', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({password: pw}) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if (d.error) alert(userErrMsg(d)); });
+}
+
+function toggleUser(id, enabled) {
+  fetch('/api/users/' + id, { method:'PUT', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({enabled: enabled}) }).then(function(){ loadUsers(); });
+}
+
+function deleteUser(id) {
+  if (!confirm(t("set.users_confirm_delete"))) return;
+  fetch('/api/users/' + id, { method:'DELETE' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if (d.error) alert(userErrMsg(d)); loadUsers(); });
+}
+
+function changeMyPw() {
+  var oldPw = document.getElementById('myOldPw').value;
+  var newPw = document.getElementById('myNewPw').value;
+  if (!oldPw || !newPw) { alert(t("set.users_need_fields")); return; }
+  fetch('/api/users/me/password', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({old_password: oldPw, password: newPw}) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var box = document.getElementById('usersResult');
+      if (d.error) { box.innerHTML = '<div class="alert alert-danger py-2">' + userErrMsg(d) + '</div>'; return; }
+      document.getElementById('myOldPw').value = ''; document.getElementById('myNewPw').value = '';
+      box.innerHTML = '<div class="alert alert-success py-2">' + t("set.users_pw_changed") + '</div>';
+    });
+}
+
+document.addEventListener('DOMContentLoaded', function(){
+  loadKeyScopes();
+  loadUsers();
+});
 </script>
 {% endblock %}

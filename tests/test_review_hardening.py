@@ -43,7 +43,7 @@ class TestAuthHardening:
     def setup_method(self):
         # 每个测试清掉限流状态，避免跨用例串扰
         from api import auth as _auth
-        _auth._login_fails.clear()
+        _auth.reset_throttle()
 
     # ── #1 开放重定向 ──
     def test_safe_next_allows_only_relative(self):

@@ -1,4 +1,4 @@
-# EverywhereYouGo (EGo) v1.3.2
+# EverywhereYouGo (EGo) v1.3.3
 
 [English](README.en.md) | 中文
 
@@ -35,19 +35,39 @@ HTTP POST → 数据源 → 解析器 → 路由匹配 → 模板渲染 → 推�
 | **解析器** | Python 脚本，提取字段并定义变量名 |
 | **路由** | 条件表达式匹配渠道-模板对 |
 | **模板** | Simple / Jinja2 渲染标题和内容 |
-| **渠道** | 企业微信、钉钉、飞书、Telegram、Bark、邮件 (SMTP) |
+| **渠道** | 企业微信、钉钉、飞书、Telegram、Bark、邮件 (SMTP)、ntfy、Pushover、Server酱、PushDeer、Gotify、Discord、Slack、MQTT |
 
-## 认证
+## 认证与权限
 
-设置 `EGO_AUTH_TOKEN` 环境变量后开启访问控制：
+WebUI 支持多用户 + 角色分级：
+
+| 角色 | 权限 |
+|------|------|
+| **管理员** `admin` | 全部功能：上传解析器 / 通道插件、备份与恢复、系统设置、集成密钥、账号管理 |
+| **操作员** `operator` | 增删改业务对象（数据源 / 通道 / 模板 / 消息队列）；**不能上传代码**，不能下载备份、改系统设置、管密钥或账号 |
+| **只读** `viewer` | 只能查看 |
+
+**引导模式**：首次启动还没有任何口令时，功能可用，但每次访问页面都要先在登录页点「先进去用」（会话不持久，关浏览器就要再点一次），登录页同时提示设置管理员口令。**一旦设置了口令，必须账号口令登录**。设置入口：登录页表单，或「设置 → WebUI 账号」。
+
+口令只存 `pbkdf2-hmac-sha256`（10 万次迭代 + 随机盐），库里不存明文；登录失败 5 次 / 5 分钟锁定来源 IP；管理员不能删除自己当前登录的账号。
+
+兼容旧版的全局令牌仍然有效：
 
 ```bash
 EGO_AUTH_TOKEN=your-secret-token python3 main.py
 ```
 
-- Web 页面需通过登录页输入 Token
+- 登录页可用「全局访问令牌」登录（管理员级）
 - API 调用需携带 `Authorization: Bearer your-secret-token` 请求头
 - 健康检查 `/api/health` 无需认证
+
+**后门开关（仅内网测试，需显式确认）**：`EGO_AUTH_DISABLED=1` 完全跳过 WebUI 鉴权，但 **v1.3.3 起必须同时设 `EGO_AUTH_DISABLED_ACK=risk`**，否则该开关被忽略并在启动日志打 ERROR。后门生效时页面顶部常驻红色警告横幅、启动日志按 ERROR 记录，`GET /api/health` 的 `checks.auth.auth_disabled` 也会暴露此状态。可被外部访问的实例**绝不能**带这两个变量；临时调试更推荐一次性管理员账号（v1.3.4 提供 `expires_at`）。
+
+**CSRF**：Cookie 会话的非幂等 `/api/` 请求必须带 `X-CSRF-Token`（页面自动带，跨站 `Origin`/`Referer` 直接 403），退出登录为 POST。脚本若要模拟 WebUI 会话，需先取页面里的 csrf 值；程序集成请用「集成密钥」。
+
+**反向代理**：`X-Forwarded-For` 默认不信任。EGo 挂在 nginx 等反代后面时，把代理地址写进 `EGO_TRUSTED_PROXIES`（逗号分隔 IP/CIDR），否则登录失败锁定会把所有用户算成同一个桶。
+
+**会话撤销**：改口令 / 改角色 / 停用 / 删除账号后，该账号已登录的会话立即失效（版本号机制），要重新登录。
 
 可选设置 `EGO_SECRET_KEY` 自定义 Flask session 密钥。
 
@@ -236,6 +256,24 @@ def parse(raw_body: bytes, headers: dict, query_params: dict) -> dict:
 | `GET /api/queue/stats` | 队列与死信计数 |
 | `GET /api/health` | 健康检查（SQLite / 磁盘 / 配置 / 队列） |
 
+### 外部集成 API（集成密钥 + 请求签名）
+
+外部程序用**签发出来的 `key_id` + `secret` 一对凭据**调用，每个请求带 HMAC-SHA256 签名（严格模式，不接受裸 secret）：
+
+| 能力 | scope | 端点 |
+|------|-------|------|
+| 读取组件目录 | `read:components` | `GET /api/config` |
+| 组装完整转发流 | `source:create` | `POST /api/sources/full` |
+| 改 / 删数据源 | `source:update` / `source:delete` | `PUT` / `DELETE /api/sources/<id>` |
+| 建 / 改模板 | `template:create` / `template:update` | `POST` / `PUT /api/templates` |
+| 核对投递结果 | `read:delivery` | `GET /api/delivery/<trace_id>` |
+
+签发入口：**系统设置 → 外部集成密钥**（secret 只显示一次，可轮换 / 吊销 / 停用）。
+签名规范、时间窗与 nonce 防重放、curl 与零依赖 Python 客户端见站内文档 **`/docs/api`**。
+错误响应里 `error` 是给人看的（随界面语言本地化），程序判断看 `status` + `error_code`
+（`unauthorized` / `endpoint_not_exposed` / `missing_scope` + `required_scope`）。
+解析器与通道插件上传、通道凭据、备份恢复、系统设置等管理端点**不对集成密钥开放**；集成密钥也不能登录换取 WebUI 会话。
+
 ### 优雅停机
 收到 `SIGTERM` 时先停止接收新消息，再等待在途任务完成（最长 30 秒），
 超时未完成的转入死信队列——容器重启不会丢消息。
@@ -254,7 +292,15 @@ def parse(raw_body: bytes, headers: dict, query_params: dict) -> dict:
 | 飞书 | Webhook | `feishu` |
 | Telegram | Bot API | `telegram_bot` |
 | Bark | API | `bark` |
-| 邮件 (SMTP) | SMTP | `smtp_email` |
+| 邮件 (SMTP) | SMTP（可选服务商预设 / BCC / 逐收件人投递） | `smtp_email` |
+| ntfy | HTTP 发布（可自建） | `ntfy` |
+| Pushover | REST API | `pushover` |
+| Server酱 | SendKey API | `serverchan` |
+| PushDeer | PushKey API（可自建） | `pushdeer` |
+| Gotify | REST API（自托管） | `gotify` |
+| Discord | Webhook | `discord` |
+| Slack | Incoming Webhook | `slack` |
+| MQTT | 3.1.1 发布（零依赖自实现，可 QoS0/retain/TLS） | `mqtt` |
 
 ## 环境变量
 
@@ -268,7 +314,11 @@ def parse(raw_body: bytes, headers: dict, query_params: dict) -> dict:
 | `EGO_SSL_KEY` | `./certs/ego.key` | 私钥文件路径（覆盖 `EGO_SSL_DIR`） |
 | `DB_PATH` | `ego.db` | 数据库路径 |
 | `LOG_LEVEL` | `INFO` | 日志等级 |
-| `EGO_AUTH_TOKEN` | *(空)* | 访问控制 Token |
+| `EGO_AUTH_TOKEN` | *(空)* | 全局访问令牌（管理员级，兼容旧版） |
+| `EGO_AUTH_DISABLED` | `0` | =1 完全跳过 WebUI 鉴权（后门口，仅内网测试；外部可达实例禁用；`/api/health` 会暴露该状态） |
+| `EGO_AUTH_DISABLED_ACK` | 空 | 必须等于 `risk` 后门口才生效（v1.3.3 起的显式风险确认；缺失时后门被忽略并打 ERROR） |
+| `EGO_TRUSTED_PROXIES` | 空 | 逗号分隔 IP/CIDR。只有直连方在此列表内才解析 `X-Forwarded-For`；反代部署必配，否则限流按代理 IP 计数 |
+| `EGO_CSRF_ENFORCE` | `1` | =0 时 CSRF 校验只告警不拦（过渡逃生口，下个小版本移除） |
 | `EGO_SECRET_KEY` | *(自动)* | Flask session 密钥 |
 | `EGO_INGRESS_WORKERS` | `8` | 每个端口数据源的入口工作线程数 |
 | `EGO_INGRESS_MAX_QUEUE` | `200` | 入口等待队列上限，超出返回 503（背压） |

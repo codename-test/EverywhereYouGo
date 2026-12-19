@@ -353,6 +353,8 @@ class TestBreakerParamsAdjustable:
         assert before != 11
 
     def test_settings_page_renders_breaker_fields(self):
+        # 引导模式（库里还没有口令）也要先点一次“进入”才能看页面（页面闸门）
+        self.client.post("/login", data={"action": "enter"})
         html = self.client.get("/settings").data.decode("utf-8")
         for name in ("breaker_window", "breaker_min_samples", "breaker_failure_ratio",
                      "breaker_consecutive", "breaker_open_base", "breaker_open_max",
@@ -375,6 +377,7 @@ class TestResilienceUI:
         _reset_db()
 
     def _channels_html(self):
+        self.client.post("/login", data={"action": "enter"})   # 引导模式点登录（见页面闸门）
         r = self.client.get("/channels")
         assert r.status_code == 200, r.status_code
         return r.data.decode("utf-8")

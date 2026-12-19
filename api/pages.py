@@ -18,7 +18,9 @@ def _render(page, title, active_page="", **kwargs):
     js_i18n = i18n.TRANSLATIONS.get(lang, {})
     from flask import current_app
     return render_template(page, title=title, active_page=active_page,
-                           auth_enabled=bool(current_app.auth_token),
+                           # 有账号体系（未开后门）时也要显示账号徽章与登出，
+                           # 不能只看旧的 EGO_AUTH_TOKEN 是否存在。
+                           auth_enabled=bool(current_app.auth_token) or not current_app.config.get("EGO_AUTH_DISABLED"),
                            lang=lang, js_i18n=js_i18n, version=VERSION,
                            **kwargs)
 
@@ -101,7 +103,8 @@ def _load_sdk_doc(doc_type):
 @pages_bp.route("/docs/<doc_type>")
 def docs_detail_page(doc_type):
     from flask import redirect
-    valid = {"parser": "docs.parser_title", "channel": "docs.channel_title", "template": "docs.template_title"}
+    valid = {"parser": "docs.parser_title", "channel": "docs.channel_title",
+             "template": "docs.template_title", "api": "docs.api_title"}
     if doc_type not in valid:
         return redirect("/docs")
     guide_html, prompt_text = _load_sdk_doc(doc_type)

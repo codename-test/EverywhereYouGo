@@ -8,7 +8,7 @@ import shutil
 import db
 import version_checker
 from queue_backend import get_backend
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from api.validation import (
     ValidationError, optional_enum, optional_flag, optional_hhmm, optional_int,
     LOG_LEVELS,
@@ -57,6 +57,10 @@ def api_health():
     except Exception as e:
         checks["config"] = {"ok": False, "error": str(e)[:200]}
         all_ok = False
+
+    # 3.5 鉴权姿态：后门要能被外部监控发现，不该只在页面上提示
+    checks["auth"] = {"ok": True,
+                      "auth_disabled": bool(current_app.config.get("EGO_AUTH_DISABLED"))}
 
     # 4. 队列状态
     try:
@@ -239,6 +243,26 @@ def api_rate_limit_set(channel_id):
         return jsonify({"status": "error", "error": "per_minute must be >= 0"}), 400
     get_limiter().set_rate(channel_id, per_minute)
     return jsonify({"status": "ok", "channel_id": channel_id, "per_minute": per_minute})
+
+
+# ── 投递状态核对（只读、脱敏） ──
+
+@system_bp.route("/api/delivery/<trace_id>", methods=["GET"])
+def api_delivery_status(trace_id):
+    """按 trace_id 核对一条消息的投递结果，供外部程序自查。
+
+    脱敏边界（与 /api/config 同一套数据隔离原则）：
+      - 不返回 raw_body / msg_json（原始 webhook 内容属管理员面）；
+      - 不返回通道 config（token/webhook 等凭据）；
+      - 逐通道结果只保留 ch_name/ch_type/channel_id/ok/error/deferred/defer_seconds。
+    """
+    trace_id = (trace_id or "").strip()
+    if not trace_id or len(trace_id) > 64:
+        return jsonify({"status": "error", "error": "invalid trace_id"}), 400
+    rec = db.get_message_delivery(trace_id)
+    if not rec:
+        return jsonify({"status": "error", "error": "trace_id not found"}), 404
+    return jsonify(rec)
 
 
 # ── 聚合配置快照（只读） ──

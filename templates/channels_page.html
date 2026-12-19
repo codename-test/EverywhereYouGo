@@ -460,10 +460,39 @@ function onPluginChange(editValues) {
             html += '<textarea class="form-control" id="' + fieldId + '" rows="3" placeholder="' + escapeAttr(placeholder) + '">' + escapeHtml(displayVal) + '</textarea>';
             if (desc) html += '<div class="form-text">' + escapeHtml(desc) + '</div>';
             html += '</div>';
-        } else {
-            var inputType = f.type === 'password' ? 'password' : 'text';
+        } else if (f.type === 'select') {
+            // 插件用 values 列出候选，value_labels 可选（{value:{zh,en}}）用于人性化显示
+            var opts = f.values || [];
             html += '<div class="mb-3"><label class="form-label" for="' + fieldId + '">' + escapeHtml(label) + reqMark + '</label>';
-            html += '<input type="' + inputType + '" class="form-control" id="' + fieldId + '" placeholder="' + escapeAttr(placeholder) + '" value="' + escapeAttr(val) + '">';
+            html += '<select class="form-select" id="' + fieldId + '">';
+            for (var j = 0; j < opts.length; j++) {
+                var ov = opts[j];
+                var lab = ov;
+                if (f.value_labels && f.value_labels[ov]) {
+                    lab = f.value_labels[ov][lang] || f.value_labels[ov].zh || ov;
+                }
+                var selAttr = (String(val) === String(ov)) ? ' selected' : '';
+                html += '<option value="' + escapeAttr(ov) + '"' + selAttr + '>' + escapeHtml(lab) + '</option>';
+            }
+            html += '</select>';
+            if (desc) html += '<div class="form-text">' + escapeHtml(desc) + '</div>';
+            html += '</div>';
+        } else if (f.type === 'checkbox') {
+            var isChecked = (val === true || val === 'true' || val === 1 || val === '1');
+            html += '<div class="form-check form-switch mb-3">';
+            html += '<input type="checkbox" class="form-check-input" id="' + fieldId + '"' + (isChecked ? ' checked' : '') + '>';
+            html += '<label class="form-check-label" for="' + fieldId + '">' + escapeHtml(label) + reqMark + '</label>';
+            if (desc) html += '<div class="form-text">' + escapeHtml(desc) + '</div>';
+            html += '</div>';
+        } else {
+            var inputType = f.type === 'password' ? 'password' : (f.type === 'number' ? 'number' : 'text');
+            var numAttr = '';
+            if (f.type === 'number') {
+                if (f.min !== undefined && f.min !== null) numAttr += ' min="' + escapeAttr(f.min) + '"';
+                if (f.max !== undefined && f.max !== null) numAttr += ' max="' + escapeAttr(f.max) + '"';
+            }
+            html += '<div class="mb-3"><label class="form-label" for="' + fieldId + '">' + escapeHtml(label) + reqMark + '</label>';
+            html += '<input type="' + inputType + '" class="form-control" id="' + fieldId + '"' + numAttr + ' placeholder="' + escapeAttr(placeholder) + '" value="' + escapeAttr(val) + '">';
             if (desc) html += '<div class="form-text">' + escapeHtml(desc) + '</div>';
             html += '</div>';
         }
@@ -519,6 +548,10 @@ function collectConfig() {
         var f = fields[i];
         var el = document.getElementById('cfg_' + f.name);
         if (!el) continue;
+        if (f.type === 'checkbox') {
+            config[f.name] = !!el.checked;
+            continue;
+        }
         var val = el.value.trim();
         if (f.type === 'textarea' && val) {
             config[f.name] = val.split('\n').map(function(s){return s.trim()}).filter(Boolean).join('|');
