@@ -37,6 +37,18 @@ Webhook 接收（`/in/...`）与健康检查（`/api/health`）是机器间流�
 - `WEB_SSL_PORT`（默认 5001）：HTTPS，管理页面（SSL 启用时监听）。
 - `EGO_SSL_ENABLED`（默认 1）：设为 `0` 可**完全关闭**应用自身 HTTPS——跳过证书生成、只监听 HTTP、不跳转、会话 Cookie 不加 `Secure`。仅当你明确要纯 HTTP（或 TLS 由前置反代终结且不想让应用再加密）时使用；本目录各配置默认都不关。
 
+## 反向代理与可信代理（T3 / T4 必读）
+
+T3/T4 的 nginx 会送 `X-Forwarded-For`。**v1.3.3 起 EGo 默认不信任这个头**：只有直连方在
+`EGO_TRUSTED_PROXIES`（逗号分隔 IP/CIDR）里时才解析它，并从右往左取第一个不可信跳。
+
+- 两个模板已内置：`networks.ego_net` 固定网段 `172.28.0.0/24`，nginx 固定 `172.28.0.10`，
+  EGo 侧 `EGO_TRUSTED_PROXIES=172.28.0.10`。
+- **不配的后果**：登录失败锁定会把所有用户算成同一个桶（都记到 nginx 的 IP）——一个人连错 5 次，全站被锁。
+- 与宿主机网络冲突时，改 `subnet` / `gateway` / `ipv4_address` 三处（保持一致），
+  或用 `.env` 覆盖：`EGO_TRUSTED_PROXIES=<nginx 实际地址>`。
+- 建议生产关掉 `5001` 直连口（compose 里的 `ports: - "5001:5001"`），只留 nginx 的 80/443：
+  否则有人能绕过 nginx 直连 Flask——此时他自带的 XFF 会被忽略（直连方不可信）。
 ## 升级与备份
 
 **升级前请先备份。** 打开管理页面 →「系统设置 → 备份」→「下载备份」，得到 `ego_backup_*.zip`。

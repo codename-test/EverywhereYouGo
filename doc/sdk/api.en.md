@@ -1,5 +1,7 @@
 # Integration API (issued keys + request signing)
 
+> **Programmatic integration only.** Calling write endpoints with a browser cookie session is a WebUI-internal
+> path and needs `X-CSRF-Token` since v1.3.3; scripts should use the integration keys below (no cookies, no CSRF).
 External programs can: **read EGo's configured components** → **assemble a complete forwarding flow (a source)** → **verify delivery by trace_id**.
 Authentication uses *integration keys*: an issued `key_id` + `secret` pair, and every request must carry an HMAC-SHA256 signature.
 

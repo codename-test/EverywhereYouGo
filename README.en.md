@@ -23,6 +23,16 @@ Supports 5 deployment modes: default (quick start), t1-host (host network), t2-b
 
 After startup: Admin UI at `https://<Host IP>:5001` (self-signed certificate, browser needs to allow); Webhook receiver and health check on `http://<Host IP>:5000`.
 
+## Upgrade Notes (breaking changes in v1.3.3)
+
+| Change | Impact | What to do |
+|--------|--------|------------|
+| Backdoor switch | `EGO_AUTH_DISABLED=1` alone no longer works | Test instances also need `EGO_AUTH_DISABLED_ACK=risk`; production should drop the variable |
+| WebUI write calls | CSRF enforced: missing `X-CSRF-Token` → 403; logout is now POST | Browsers are unaffected (the UI attaches it); scripts driving a WebUI session should use integration keys |
+| Reverse proxy (T3 / T4) | `X-Forwarded-For` is no longer parsed by default | Set `EGO_TRUSTED_PROXIES`; both templates now default it to `172.28.0.10` |
+| Existing sessions | Pre-upgrade cookies are invalidated; changing password/role/disabling kills sessions at once | Just log in again — that is what makes revocation real |
+
+Details: v1.3.3 in the [changelog](doc/changelog.md).
 ## Architecture
 
 ```
@@ -49,7 +59,9 @@ The WebUI supports multiple accounts with role tiers:
 
 **Setup mode**: while no password exists the app stays usable, but every page visit first goes through the login page ("Continue for now", non-persistent session), and that page prompts you to set an admin password. **Once a password exists, account + password login is mandatory.** Entry points: the login page, or Settings → WebUI Accounts.
 
-Passwords are stored only as `pbkdf2-hmac-sha256` (100k iterations + random salt); never plaintext. 5 failed logins within 5 minutes lock the source IP. An admin cannot delete the account they are logged in with.
+Passwords are stored only as `pbkdf2-hmac-sha256` (100k iterations + random salt); never plaintext.
+
+**Login rate limiting**: 5 failures from one source IP within a 300s window locks it, and the lockout grows with repeat offences (300s → 600s → … capped at 1h), returned via `Retry-After`. An account-level bucket (threshold 15) **only penalizes wrong credentials** — a correct password always works, so nobody can lock your account out by spamming bad passwords. An admin cannot delete the account they are logged in with.
 
 The legacy global token still works:
 
