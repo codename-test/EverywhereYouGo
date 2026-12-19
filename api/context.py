@@ -8,6 +8,7 @@
 
 from flask import current_app, session
 
+import log
 import auth_users
 
 
@@ -22,12 +23,16 @@ def current_role():
 
     uid = session.get("uid")
     if uid is None:
-        # 全局 token 登录 / 引导模式没有账号 id，沿用 session 里的角色
-        role = session.get("role")
-        if role:
-            return role
-        if session.get("authenticated"):
-            return "admin"
+        kind = session.get("auth_kind")
+        if kind == "token":
+            return "admin"          # 全局 token 登录（管理员级）
+        if kind == "setup":
+            return session.get("role") or "admin"   # 引导模式：库里还没有口令
+        # 既没有账号 id，也没有标明的身份来源 —— 是升级前的旧 cookie（1.3.2 / 1.3.3 早期登录）。
+        # 这类 session 无法被 session_version 撤销，一律作废，要求重新登录。
+        if session.get("role") or session.get("authenticated"):
+            log.logger.warning("stale session rejected (no uid/auth_kind) — re-login required")
+            session.clear()
         return None
 
     # 有账号 id：一律以库为准。停用 / 删除 / 改角色 / 改口令 → 版本号不符，会话立即作废

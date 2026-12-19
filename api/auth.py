@@ -4,6 +4,7 @@
 
 import hmac
 import ipaddress
+import math
 import secrets
 import os
 import time
@@ -11,61 +12,90 @@ import threading
 import i18n
 import log
 import auth_users
-from flask import Blueprint, request, session, redirect, render_template, current_app, jsonify, g
+from flask import (Blueprint, request, session, redirect, render_template,
+                     current_app, jsonify, g, make_response)
 
 auth_bp = Blueprint("auth", __name__)
 
 
-# ── 登录暴力破解防护：per-IP 失败计数（review #2）──
+# ── 登录暴力破解防护：按桶计数 + 递增锁定 ──
 _login_lock = threading.Lock()
-_login_fails = {}                 # bucket -> [失败时间戳]
-_LOGIN_MAX_FAILS = 5
-_LOGIN_WINDOW = 300               # 秒；超阈值后按 300→600→1200… 递增
-_LOGIN_MAX_WINDOW = 3600          # 逐步延长的上限（1 小时）
-_LOGIN_MAX_KEYS = 10000           # 防 dict 无限增长
+_login_fails = {}      # bucket -> [失败时间戳]（只在固定计数窗口内统计）
+_lockouts = {}         # bucket -> 解锁时间戳
+_strikes = {}          # bucket -> (连续触发次数, 记录过期时间)
+_LOGIN_MAX_FAILS = 5           # IP 维度：窗口内 5 次即锁
+_ACCOUNT_MAX_FAILS = 15        # 账号维度阈值更高（见下面的区别说明）
+_LOGIN_WINDOW = 300            # 计数窗口固定 300s，不随触发次数拉长
+_LOGIN_BASE_LOCKOUT = 300      # 第 1 次触发锁 300s，之后 600/1200… 递增
+_LOGIN_MAX_LOCKOUT = 3600      # 递增上限（1 小时）
+_STRIKE_TTL = 3600             # 锁解除后 1h 内再犯算「连续触发」，否则归零
+_LOGIN_MAX_KEYS = 10000        # 防 dict 无限增长
 
-# 桶名：ip:<地址> / user:<账号> / pwme:<账号>——IP 维度可被换源绕过，故同时按账号计数。
+# 桶名：ip:<地址> / user:<账号> / pwme:<账号>
+# 两类桶的语义必须不同（否则错误口令就能把别人的账号锁死 = 账号拒绝服务）：
+#   ip:   真的拒绝登录（含正确口令），因为来源可疑；
+#   user:/pwme: 只加重对**错误凭据**的惩罚——正确口令永远能登录。
+# 渐进式锁定：计数窗口固定，锁定时长按「连续触发次数」翻倍，且从最后一次失败起算；
+# 触发后清空计数，避免每个请求都重新触发导致永远解不了锁。
 
 
-def _window_for(count):
-    steps = max(0, (count // _LOGIN_MAX_FAILS) - 1)
-    return min(_LOGIN_MAX_WINDOW, _LOGIN_WINDOW * (2 ** steps))
-
-
-def throttle_blocked(bucket):
+def throttle_blocked(bucket, max_fails=None):
+    # 阈值运行时取模块常量：默认参数会在定义时绑死，改常量/测试都失效
+    if max_fails is None:
+        max_fails = _LOGIN_MAX_FAILS
     now = time.time()
     with _login_lock:
-        raw = _login_fails.get(bucket, [])
-        fails = [t for t in raw if now - t < _window_for(len(raw))]
+        until = _lockouts.get(bucket, 0)
+        if now < until:
+            return True
+        fails = [t for t in _login_fails.get(bucket, []) if now - t < _LOGIN_WINDOW]
         _login_fails[bucket] = fails
-        return len(fails) >= _LOGIN_MAX_FAILS
+        if len(fails) < max_fails:
+            return False
+        prev, exp = _strikes.get(bucket, (0, 0))
+        strikes = prev + 1 if exp > now else 1
+        lockout = min(_LOGIN_MAX_LOCKOUT, _LOGIN_BASE_LOCKOUT * (2 ** (strikes - 1)))
+        _strikes[bucket] = (strikes, fails[-1] + lockout + _STRIKE_TTL)
+        _lockouts[bucket] = fails[-1] + lockout      # 从最后一次失败起算
+        _login_fails[bucket] = []                    # 触发后清零
+        log.logger.warning("throttle: bucket=%s locked=%ds strikes=%d", bucket, lockout, strikes)
+        return True
 
 
 def throttle_retry_after(bucket):
     now = time.time()
     with _login_lock:
-        raw = _login_fails.get(bucket, [])
-        win = _window_for(len(raw))
-        fails = [t for t in raw if now - t < win]
-        if len(fails) < _LOGIN_MAX_FAILS:
-            return 0
-        return max(1, int(win - (now - fails[0])))
+        # 向上取整：Retry-After 往下取整会让客户端提前重试，也便于断言
+        return max(0, int(math.ceil(_lockouts.get(bucket, 0) - now)))
 
 
 def throttle_hit(bucket):
     now = time.time()
     with _login_lock:
         if len(_login_fails) > _LOGIN_MAX_KEYS:
-            cutoff = now - _LOGIN_MAX_WINDOW
-            for k in [k for k, v in _login_fails.items() if not v or v[-1] < cutoff]:
+            for k in [k for k, v in _login_fails.items() if not v]:
                 del _login_fails[k]
+            for k in [k for k, until in _lockouts.items() if until < now]:
+                del _lockouts[k]
+            for k in [k for k, (_s, exp) in _strikes.items() if exp < now]:
+                del _strikes[k]
         _login_fails.setdefault(bucket, []).append(now)
 
 
 def throttle_clear(bucket):
     with _login_lock:
         _login_fails.pop(bucket, None)
+        _lockouts.pop(bucket, None)
+        _strikes.pop(bucket, None)
 
+
+
+def reset_throttle():
+    """清空全部限流状态（测试与运维排障用）。"""
+    with _login_lock:
+        _login_fails.clear()
+        _lockouts.clear()
+        _strikes.clear()
 
 def _login_throttled(ip):
     return throttle_blocked("ip:" + ip)
@@ -173,10 +203,13 @@ def login_action():
         return jsonify({"error": "integration key cannot establish a web session"}), 403
     ip = client_ip()
     uname = (request.form.get("username") or "").strip().lower()
-    if _login_throttled(ip) or (uname and throttle_blocked("user:" + uname)):
-        return render_template("login.html", title=i18n._("login.title"),
-                               error=i18n._("login.too_many_attempts"),
-                               mode=_mode(), lang=i18n.get_lang()), 429
+    # 只有 IP 桶能在认证前拒绝；账号桶留到凭据确认失败之后再罚（否则错误口令可锁死他人账号）
+    if _login_throttled(ip):
+        resp = make_response(render_template("login.html", title=i18n._("login.title"),
+                                             error=i18n._("login.too_many_attempts"),
+                                             mode=_mode(), lang=i18n.get_lang()), 429)
+        resp.headers["Retry-After"] = str(max(1, throttle_retry_after("ip:" + ip)))
+        return resp
 
     mode = _mode()
     action = (request.form.get("action") or "login").strip()
@@ -200,6 +233,7 @@ def login_action():
         session.permanent = False          # 关键：不启用 24h 持久会话 → “每次都登录”
         session["role"] = "admin"         # 与 1.3.2 的全开姿态一致
         session["username"] = ""
+        session["auth_kind"] = "setup"      # 显式身份来源（无账号 id）
         log.logger.warning("setup-mode login (no password set yet) from %s — set a password to lock it down", ip)
         return _ok()
 
@@ -226,6 +260,11 @@ def login_action():
         session.permanent = True
         session["role"] = "admin"
         session["username"] = username or "admin"
+        session["auth_kind"] = "user"
+        _rec = auth_users.session_user(uid)
+        if _rec:
+            session["uid"] = _rec["id"]
+            session["sv"] = _rec["session_version"]
         log.logger.warning("first admin account created id=%s name=%s via setup page", uid, username or "admin")
         return _ok()
 
@@ -236,6 +275,7 @@ def login_action():
         session.permanent = True
         session["authenticated"] = True
         session["role"] = "admin"
+        session["auth_kind"] = "token"     # 全局 token：无账号 id，不受 session_version 撤销
         return _ok()
 
     # 账号口令登录
@@ -246,6 +286,7 @@ def login_action():
         session.permanent = True
         session["role"] = user["role"]
         session["username"] = user["username"]
+        session["auth_kind"] = "user"
         _rec = auth_users.session_user(user["id"]) if user.get("id") is not None else None
         if _rec:
             session["uid"] = _rec["id"]
@@ -255,7 +296,16 @@ def login_action():
 
     _login_record_fail(ip)
     if uname:
-        throttle_hit("user:" + uname)
+        ubucket = "user:" + uname
+        throttle_hit(ubucket)
+        # 注意：这条惩罚只作用于错误凭据；合法用户输入正确口令仍能登录
+        if throttle_blocked(ubucket, max_fails=_ACCOUNT_MAX_FAILS):
+            resp = make_response(render_template("login.html", title=i18n._("login.title"),
+                                                 error=i18n._("login.too_many_attempts"),
+                                                 mode=mode, lang=i18n.get_lang()), 429)
+            resp.headers["Retry-After"] = str(max(1, throttle_retry_after(ubucket)))
+            log.logger.warning("login: account bucket %s over threshold (wrong credentials only)", ubucket)
+            return resp
     return render_template("login.html", title=i18n._("login.title"),
                            error=i18n._("login.token_invalid"),
                            mode=mode, lang=i18n.get_lang()), 401

@@ -292,11 +292,8 @@ class Channel(BaseChannel):
                 except smtplib.SMTPRecipientsRefused as e:
                     log.logger.warning(f"SMTP 收件人被拒 {addr}: {e.recipients}")
                     failed.append(f"{addr}: 被拒")
-                    nxt = self._reconnect(server)   # 连接可能已断，重连后继续投其他人
-                    if nxt is server:
-                        conn_dead = True            # 区分「单收件人拒收」与「连接不可用」
-                    else:
-                        server = nxt
+                    # 收件人被拒（5xx）不代表连接断了：不重连，直接投下一个人。
+                    # 早先在这里重连是错的——重连失败会把连接判死，导致本来能投的人被记成未投递。
                 except smtplib.SMTPServerDisconnected as e:
                     log.logger.warning(f"SMTP 连接断开（{addr}）: {e}")
                     failed.append(f"{addr}: 连接断开")

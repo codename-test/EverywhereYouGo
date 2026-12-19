@@ -21,7 +21,7 @@ OP_PW = "sec-op-pass-1"
 
 def _clear_throttle():
     import api.auth as auth_mod
-    auth_mod._login_fails.clear()
+    auth_mod.reset_throttle()
 
 
 def _wipe_users():
@@ -36,7 +36,6 @@ def _wipe_users():
 def _fresh_client(disabled=False, clear_throttle=True):
     import auth_users
     auth_users.invalidate_password_cache()
-    auth_users.invalidate_session_cache()
     if clear_throttle:
         _clear_throttle()
     from api import create_app
@@ -166,8 +165,6 @@ class TestSessionRevocation:
         opc, r = _login(OP, OP_PW)
         assert r.status_code == 302
         assert admin.put("/api/users/%d" % op["id"], json={"enabled": False}).status_code == 200
-        import auth_users
-        auth_users.invalidate_session_cache()
         assert opc.get("/api/users").status_code == 401
 
     def test_admin_reset_password_revokes_other_session(self):
@@ -176,8 +173,6 @@ class TestSessionRevocation:
         opc, r = _login(OP, OP_PW)
         assert r.status_code == 302
         assert admin.put("/api/users/%d" % op["id"], json={"password": "rotated-1"}).status_code == 200
-        import auth_users
-        auth_users.invalidate_session_cache()
         assert opc.get("/api/users").status_code == 401
 
     def test_self_password_change_keeps_current_session(self):
@@ -241,15 +236,20 @@ class TestNonceOrdering:
 
 
 class TestTrustedProxy:
-    def test_forged_xff_cannot_bypass_lockout(self, monkeypatch):
+    def test_forged_xff_cannot_move_the_bucket(self, monkeypatch):
+        # 默认不信 XFF：伪造这个头既不能把计数挪走，也不能挪回来
         monkeypatch.delenv("EGO_TRUSTED_PROXIES", raising=False)
         _admin_client()
+        c = _fresh_client(clear_throttle=False)
         codes = []
         for i in range(6):
-            c, r = _login(ADMIN, "wrong-pass", remote="10.9.%d.9" % i, clear=False)
+            r = c.post("/login", data={"action": "login", "username": ADMIN,
+                                      "password": "wrong-%d" % i},
+                       headers={"X-Forwarded-For": "9.9.9.%d" % i},
+                       environ_base={"REMOTE_ADDR": "10.9.9.9"})
             codes.append(r.status_code)
         assert codes[:5] == [401] * 5
-        assert codes[5] == 429, "同一账号跨 IP 也要被账号维度限流挡住"
+        assert codes[5] == 429, "伪造 XFF 不该换掉限流桶：同一直连 IP 第 6 次必须被锁"
 
     def test_client_ip_trust_boundary(self, monkeypatch):
         # 默认：不信任何 X-Forwarded-For
@@ -337,12 +337,42 @@ class TestSMTPPartialSuccess:
             def quit(self):
                 pass
 
+        calls = []
         ch._connect = lambda: (Fake(), "plain")
-        ch._reconnect = lambda server, relogin=False: server      # 重连失败：返回原对象
+        ch._reconnect = lambda server, relogin=False: (calls.append(1), server)[1]
         ok, err = ch.send("t", "c")
         assert ok is True, err
         assert "部分成功 1/3" in err, err
-        assert "未投递" in err, "重连失败后剩余收件人应标记为未投递，而不是继续往死连接上投"
+        assert "失败 2" in err, err
+        assert not calls, "收件人被拒（5xx）不该重连：重连失败会连累本来能投的人"
+        assert "未投递" not in err, err
+
+    def test_disconnected_with_failed_reconnect_skips_rest(self):
+        # 连接真断了且重连失败：剩余收件人记为未投递，不再往死连接上投
+        import smtplib as _s
+        ch = self._channel()
+
+        class Fake:
+            def __init__(self):
+                self.n = 0
+
+            def login(self, u, p):
+                pass
+
+            def send_message(self, msg, from_addr=None, to_addrs=None):
+                self.n += 1
+                if self.n == 1:
+                    return
+                raise _s.SMTPServerDisconnected("connection unexpectedly closed")
+
+            def quit(self):
+                pass
+
+        ch._connect = lambda: (Fake(), "plain")
+        ch._reconnect = lambda server, relogin=False: server   # 重连失败
+        ok, err = ch.send("t", "c")
+        assert ok is True, err
+        assert "未投递" in err, err
 
     def test_all_failed_is_failure(self):
         import smtplib as _s
@@ -364,6 +394,88 @@ class TestSMTPPartialSuccess:
         assert ok is False
         assert "全部收件人投递失败" in err
 
+
+class TestReviewFollowUps:
+    # 评审第二轮：旧 session 回退 / 账号维度 DoS / 渐进锁定 / 缓存不需人工干预
+
+    def test_legacy_session_without_uid_is_rejected(self):
+        admin = _admin_client()
+        with admin.session_transaction() as s:
+            s.clear()
+            s["role"] = "admin"        # 升级前的旧 cookie：只有 role，没有 uid / auth_kind
+            s["username"] = "ghost"
+        r = admin.get("/api/users")
+        assert r.status_code == 401, "无 uid 也无身份来源的旧 session 必须作废"
+        with admin.session_transaction() as s:
+            assert not s.get("role"), "session 应被清空，要求重新登录"
+
+    def test_setup_mode_session_still_works(self):
+        _wipe_users()
+        c = _fresh_client()
+        assert c.post("/login", data={"action": "enter"}).status_code == 302
+        assert c.get("/api/sources").status_code == 200, "引导模式 session（auth_kind=setup）应仍可用"
+
+    def test_setup_created_admin_session_has_uid(self):
+        # 引导模式自助设口令建的 session 也必须带 uid，否则无法被撤销
+        _wipe_users()
+        c = _fresh_client()
+        r = c.post("/login", data={"action": "setup", "username": "setup_uid", "password": "sup-pass-1"})
+        assert r.status_code == 302
+        with c.session_transaction() as s:
+            assert s.get("uid"), "setup 建的会话要有账号 id"
+            assert s.get("auth_kind") == "user"
+        import auth_users
+        u = auth_users.get_user("setup_uid")
+        auth_users.set_password(u["id"], "rotated-2")
+        assert c.get("/api/sources").status_code == 401, "改口令后该会话要失效（不靠人工清缓存）"
+
+    def test_revocation_needs_no_manual_cache_clear(self):
+        # 撤销必须即时生效：测试不调 invalidate_session_cache
+        admin = _admin_client()
+        op = _make_op(admin)
+        opc, r = _login(OP, OP_PW)
+        assert r.status_code == 302
+        assert admin.put("/api/users/%d" % op["id"], json={"enabled": False}).status_code == 200
+        assert opc.get("/api/sources").status_code == 401, "停用后旧会话要立即失效"
+
+    def test_account_bucket_does_not_dos_legit_user(self):
+        admin = _admin_client()
+        _make_op(admin)
+        for i in range(20):
+            _login(OP, "wrong-%d" % i, remote="10.30.%d.%d" % (i // 10, i % 10), clear=False)
+        c, r = _login(OP, OP_PW, remote="10.30.99.99", clear=False)
+        assert r.status_code == 302, "错误凭据的惩罚不能把合法用户锁在门外（账号拒绝服务）"
+
+    def test_account_bucket_penalizes_wrong_credentials(self):
+        admin = _admin_client()
+        _make_op(admin)
+        import api.auth as auth_mod
+        codes = []
+        for i in range(auth_mod._ACCOUNT_MAX_FAILS + 1):
+            _c, r = _login(OP, "bad-%d" % i, remote="10.31.%d.%d" % (i // 10, i % 10), clear=False)
+            codes.append(r.status_code)
+        assert codes[-1] == 429, "账号桶超阈值后，错误凭据要收到 429"
+        _c, r = _login(OP, OP_PW, remote="10.31.77.77", clear=False)
+        assert r.status_code == 302, "但正确口令必须仍能登录"
+
+    def test_lockout_escalates_and_expires(self, monkeypatch):
+        import time as _t
+        import api.auth as auth_mod
+        auth_mod.reset_throttle()
+        monkeypatch.setattr(auth_mod, "_LOGIN_MAX_FAILS", 2)
+        monkeypatch.setattr(auth_mod, "_LOGIN_BASE_LOCKOUT", 1)
+        for _ in range(2):
+            auth_mod.throttle_hit("ip:t-esc")
+        assert auth_mod.throttle_blocked("ip:t-esc") is True
+        assert 0 < auth_mod.throttle_retry_after("ip:t-esc") <= 1
+        _t.sleep(1.2)
+        assert auth_mod.throttle_blocked("ip:t-esc") is False, "锁定到期后不该因旧失败记录立刻再锁"
+        for _ in range(2):
+            auth_mod.throttle_hit("ip:t-esc")
+        assert auth_mod.throttle_blocked("ip:t-esc") is True
+        ra = auth_mod.throttle_retry_after("ip:t-esc")
+        assert 1 < ra <= 2, "连续触发应把锁定时长翻倍，实际 %s" % ra
+        auth_mod.reset_throttle()
 
 class TestHealthExposesBackdoor:
     def test_health_reports_auth_disabled(self):

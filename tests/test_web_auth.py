@@ -22,7 +22,7 @@ def _fresh_client(disabled=False, auth_token=None):
     import auth_users
     import api.auth as auth_mod
     auth_users.invalidate_password_cache()
-    auth_mod._login_fails.clear()      # 登录失败计数是进程级的，用例之间必须清
+    auth_mod.reset_throttle()      # 登录失败计数是进程级的，用例之间必须清（含锁定与连续触发）
     from api import create_app
     return create_app().test_client()
 

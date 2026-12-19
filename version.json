@@ -9,11 +9,11 @@
     "新增只读投递核对接口 GET /api/delivery/<trace_id>（脱敏：不含原始正文与通道凭据）",
     "WebUI 鉴权：账号 + 角色（admin/operator/viewer）、引导模式、403 机读错误码；内网测试可用 EGO_AUTH_DISABLED=1 后门",
     "新增中英「集成 API」文档页 /docs/api；备份对新增通道密钥字段（user_key/send_key/push_key）自动脱敏",
-    "安全加固：账号被停用/改角色/改口令后旧登录会话立即失效（可即时撤销会话）",
+    "安全加固：账号被停用/改角色/改口令后旧登录会话立即失效（可即时撤销会话）；升级前的旧登录 cookie 一律作废，需重新登录",
     "安全加固：写请求强制 CSRF 校验（浏览器自动带 token，退出登录改为 POST）；第三方脚本直接调 WebUI 接口需带 X-CSRF-Token",
-    "安全加固：默认不信任 X-Forwarded-For，反代部署需配置 EGO_TRUSTED_PROXIES（IP/CIDR）；登录与改口令限流按 IP+账号双维度并逐步延长锁定",
+    "安全加固：默认不信任 X-Forwarded-For，反代部署需配置 EGO_TRUSTED_PROXIES（IP/CIDR）；登录与改口令限流按 IP+账号双维度，锁定时长按连续触发递增；账号维度只惩罚错误凭据，不会把合法用户锁在门外",
     "SMTP 逐收件人投递出现部分成功时，缺口会显示在投递记录里（不再静默记为全成功）；/api/health 暴露 auth_disabled",
-    "⚠️ 破坏性变更：后门需显式确认（EGO_AUTH_DISABLED 必须同时配 EGO_AUTH_DISABLED_ACK=risk 才生效）；WebUI 写请求强制 CSRF；默认不信任 X-Forwarded-For（反代需配 EGO_TRUSTED_PROXIES）"
+    "⚠️ 破坏性变更：后门需显式确认（EGO_AUTH_DISABLED 必须同时配 EGO_AUTH_DISABLED_ACK=risk 才生效）；WebUI 写请求强制 CSRF；默认不信任 X-Forwarded-For（反代需配 EGO_TRUSTED_PROXIES）；升级前的旧登录 session 一律作废（要重新登录）"
   ],
   "upgrade_warning": {
     "zh": "升级前请先备份：请先在「系统设置 → 备份」导出 ZIP，内含全部配置与你上传的插件（含完整推送凭据，请妥善保管）。升级后如遇异常，可随时用它恢复。本版有三处破坏性变更：后门开关需同时配 EGO_AUTH_DISABLED_ACK=risk 才生效；WebUI 写请求强制 CSRF（模拟会话的脚本需改）；默认不信任 X-Forwarded-For（反代请配 EGO_TRUSTED_PROXIES）。",
