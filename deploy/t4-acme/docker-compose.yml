@@ -31,6 +31,10 @@ services:
       - DB_PATH=/app/data/ego.db
       - LOG_LEVEL=INFO
       - EGO_SECRET_KEY=${EGO_SECRET_KEY:-}
+      # v1.3.3 起 EGo 默认不信任 X-Forwarded-For：反代模式必须声明可信代理，
+      # 否则登录失败锁定会把所有用户算成同一个桶（都记到 nginx 的容器 IP）。
+      # 172.28.0.10 = 下面 networks 里给 nginx 固定的地址。
+      - EGO_TRUSTED_PROXIES=${EGO_TRUSTED_PROXIES:-172.28.0.10}
     volumes:
       - ego_data:/app/data
       - ego_config:/app/config
@@ -53,7 +57,8 @@ services:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./certs:/etc/nginx/certs:ro
     networks:
-      - ego_net
+      ego_net:
+        ipv4_address: 172.28.0.10
     restart: unless-stopped
     # 每 60s 检测证书变化，变化则 reload（acme.sh 续期后自动生效）
     entrypoint: /bin/sh -c '(last_md5=""; while true; do sleep 60; if [ -f /etc/nginx/certs/ego.crt ] && [ -f /etc/nginx/certs/ego.key ]; then current_md5=$$(md5sum /etc/nginx/certs/ego.crt /etc/nginx/certs/ego.key 2>/dev/null | md5sum); if [ -n "$$last_md5" ] && [ "$$current_md5" != "$$last_md5" ]; then nginx -s reload; fi; last_md5="$$current_md5"; fi; done) & nginx -g "daemon off;"'
@@ -74,6 +79,11 @@ services:
 networks:
   ego_net:
     name: ego_net
+    # 固定网段，方便把 nginx 写成可信代理（与宿主机现有网络冲突时改这三处并保持一致）
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
 
 volumes:
   ego_data:

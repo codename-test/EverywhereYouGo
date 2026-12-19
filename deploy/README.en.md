@@ -38,6 +38,20 @@ Webhook receivers (`/in/...`) and health checks (`/api/health`) are machine-to-m
 - `EGO_SSL_ENABLED` (default 1): set to `0` to **fully disable** built-in HTTPS — skips cert generation, HTTP only, no redirect, session cookies without `Secure`. Only use this if you want pure HTTP or TLS is terminated upstream and you don't want double encryption.
 - `HTTP_PORT` / `HTTPS_PORT` (T3/T4 only, default 80/443): host ports for nginx. Override via `.env` (the one-click script guides you and detects conflicts).
 
+## Reverse Proxy and Trusted Proxies (must-read for T3 / T4)
+
+The nginx in T3/T4 sends `X-Forwarded-For`. **Since v1.3.3 EGo does not trust that header by default**:
+it is parsed only when the directly connected peer is listed in `EGO_TRUSTED_PROXIES`
+(comma-separated IPs/CIDRs), and then the right-most untrusted hop is used.
+
+- Both templates ship sane defaults: `networks.ego_net` pinned to `172.28.0.0/24`, nginx pinned to
+  `172.28.0.10`, and EGo configured with `EGO_TRUSTED_PROXIES=172.28.0.10`.
+- **If you skip it**, login-failure lockouts collapse every user into a single bucket (the nginx IP):
+  five typos from one person locks everyone out.
+- If the subnet clashes with your host network, change `subnet` / `gateway` / `ipv4_address` consistently,
+  or override in `.env`: `EGO_TRUSTED_PROXIES=<the nginx address>`.
+- In production, consider closing the direct `5001` mapping and keeping only nginx 80/443:
+  anyone reaching Flask directly has their own XFF ignored (the direct peer is not trusted).
 ## Upgrade & Backup
 
 **Back up before upgrading.** Open the admin UI → *Settings → Backup* → *Download Backup* to get

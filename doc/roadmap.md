@@ -1,17 +1,41 @@
 # EGo 路线图
 
 > 敲定的后续开发内容。完成后记入 changelog.md。
-> 最后更新：2026-07-28
+> 最后更新：2026-12-19
 
+---
+
+## 版本状态（2026-12-19）
+
+- **v1.3.3 已定版**：内置通道 7 → 15、外部集成 API（集成密钥 + HMAC 签名 + 投递核对）、
+  WebUI 鉴权（多账号 + 三角色 + 引导模式），并在架构评审后并入 13 组安全加固。
+  4 条破坏性变更见 `doc/changelog.md` 的「升级注意」。
+
+### v1.3.4 规划（范围已定）
+
+| 项 | 说明 |
+|---|---|
+| SMTP 收件人级子投递 | 新表 `delivery_recipients`：只重投失败的收件人（整批重试会让已收到的人重复收信）；`/api/delivery/<trace_id>` 增加 `recipients[]` |
+| 一次性管理员账号取代后门 | `users.expires_at` + 过期即停用（复用 `session_version`）；后门保留但文档降级为「仅临时调试」 |
+| 统一通道错误分类 | `send()` 兼容式返回 kind（network / timeout / auth / rejected_recipient / throttle / payload），defer 与熔断按 kind 判定 |
+| 超时与整批时限下沉 | 通道暴露 connect / command / total budget；SMTP 目前硬编码 20s（`smtp_email.py:244/246`） |
+| 移除 CSRF 逃生口 | 删除 `EGO_CSRF_ENFORCE=0`，写请求硬强制 |
+| MQTT QoS1 / keepalive | 现为 QoS0（`mqtt.py:257/261`，最多一次） |
+
+### 明确不做（已评估否决）
+
+- 后门 TTL 自动关：`AUTH_DISABLED` 是 `create_app()` 一次性常量，改动态要同步两个判定源；且 `docker restart` 等于续期，收益可绕过。
+- 用引导模式替代后门：引导模式下 `/api/*` 无需身份（可下载含全部凭据的备份、可上传插件＝远程执行），安全收益≈0。
+- 按来源免鉴权：配错 `EGO_TRUSTED_PROXIES` 会退化成「全源免鉴权」，比现状更糟。
 ---
 
 ## 后续版本（规划中）
 
-### 开放 API（规划中）
+### 开放 API —— ✅ 已在 v1.3.3 交付（集成密钥 + HMAC 签名）
 
-- 外部系统通过 REST API 直接投递消息（不依赖 Webhook 格式）
-- 需配套 API Key 认证机制
-- 与路径路由共享入口端口
+- 外部系统可读组件目录、组装完整转发流、按 `trace_id` 核对投递
+- 鉴权：签发 `key_id` + `secret`，每请求 HMAC-SHA256 签名 + scope 授权 + nonce 防重放
+- 文档：应用内 `/docs/api` 与 `doc/sdk/api.zh.md` / `api.en.md`
 
 ### 韧性增强 —— ✅ 已在 v1.3.0 交付
 
